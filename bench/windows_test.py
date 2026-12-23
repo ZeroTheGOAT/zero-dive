@@ -65,6 +65,10 @@ def main() -> int:
         got = (folder / "Alpha").read_text(encoding="utf-8")
         check("type into something that is not a text field", got == text and r.status != "fail", f"{r.status} {r.ms if hasattr(r, 'ms') else ''} {got!r}")
         r = do('close "ZeroDive test Beta"'); check("close by name", r.status == "ok" and not find("Beta"), r.note)
+        runner._has_text = lambda *_: True         # as if the window behind it showed the same words
+        r = do('expect gone "ZeroDive test Beta"'); check("closed means its window, not the same words elsewhere", r.status == "ok", r.note)
+        r = do('expect gone "ZeroDive test Alpha"'); check("but only for the window that was closed", r.status == "fail", r.note)
+        del runner._has_text
         do('focus "ZeroDive test Alpha"')
         r = do("close"); check("close the front window", r.status == "ok" and not find("Alpha"), r.note)
         r = do('close "ZeroDive test Beta"'); check("closing a missing window is refused", r.status == "fail")

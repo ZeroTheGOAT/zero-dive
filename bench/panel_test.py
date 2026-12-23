@@ -1,0 +1,211 @@
+"""The settings card, used with a real mouse and keyboard. A stand-in on this PC plays the providers; no key and no real model is used.
+
+python bench/panel_test.py [folder for pictures of each page]
+"""
+import ctypes
+import dataclasses
+import json
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from zerodive import app as app_module  # noqa: E402
+from zerodive import models, win32  # noqa: E402
+
+asked: list[dict] = []
+ROUTER = [
+    {"id": "deepseek/deepseek-v4.1-flash-1214", "name": "DeepSeek: DeepSeek V4.1 Flash 1214", "created": 9, "pricing": {"prompt": "0.00000005", "completion": "0.00000018"},
+     "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}, "reasoning": {"mandatory": False, "supported_efforts": ["max", "high", "low", "none"]}},
+    {"id": "acme/always-thinks", "name": "Acme: Always Thinks", "created": 8, "pricing": {"prompt": "0", "completion": "0"},
+     "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]}, "reasoning": {"mandatory": True, "supported_efforts": ["high", "medium", "low", "none"]}},
+    {"id": "acme/broken", "name": "Acme: Broken", "created": 7, "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+     "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]}},
+] + [{"id": f"acme/filler-{n}", "name": f"Acme: Filler {n}", "created": 0, "pricing": {"prompt": "0.000001", "completion": "0.000002"},
+      "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}} for n in range(30)]
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def _send(self, code, body, kind="application/json"):
+        self.send_response(code)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if "groq" in self.path and self.headers.get("Authorization") != "Bearer test-good-key":
+            return self._send(401, b"{}")
+        self._send(200, json.dumps({"data": ROUTER if "openrouter" in self.path else [{"id": "quick-1"}, {"id": "whisper-9"}]}).encode())
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        asked.append(body)
+        if "broken" in body["model"]:
+            return self._send(404, b'{"error": "no such model"}')
+        if body.get("reasoning_effort") == "high":
+            return self._send(400, b'{"error": "reasoning_effort is not supported"}')
+        time.sleep(0.2)
+        self._send(200, b'data: {"choices": [{"delta": {"content": "ready"}}]}\n\ndata: [DONE]\n\n', "text/event-stream")
+
+
+def main() -> int:
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Provider)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    folder = Path(tempfile.mkdtemp(prefix="zerodive-panel-"))
+    pictures = Path(sys.argv[1]) if len(sys.argv) > 1 else None
+    for name in models.PROVIDERS:
+        if name != "custom":
+            models.PROVIDERS[name] = dataclasses.replace(models.PROVIDERS[name], url=f"http://127.0.0.1:{server.server_port}/{name}")
+    models.CONFIG.clear()
+    models.CONFIG["OPENROUTER_API_KEY"] = "test-key"
+    models.ENV, models.SETTINGS, app_module.SETTINGS = folder / ".env", folder / "scale.json", folder / "window.json"
+    models.ENV.write_text("# mine\nOPENROUTER_API_KEY=test-key\n")
+    if pictures:
+        app_module.hide_from_capture = lambda _h: None
+    user, start, checks = win32.user32, win32.cursor(), []
+    app = app_module.App(models.Model("openrouter:deepseek/deepseek-v4.1-flash-1214"), voice=False)
+    panel = app.panel
+
+    def check(name, good, extra=""):
+        checks.append(bool(good))
+        print("pass" if good else "FAIL", name, extra if not good else "", flush=True)
+
+    def press(x, y, right=False):
+        user.SetCursorPos(round(x), round(y))
+        time.sleep(0.12)
+        user.mouse_event(8 if right else 2, 0, 0, 0, 0)
+        time.sleep(0.04)
+        user.mouse_event(16 if right else 4, 0, 0, 0, 0)
+        time.sleep(0.3)
+
+    def right_click():
+        press(app.x + app.wide / 3, app.y + app.high / 2, right=True)
+
+    def spot(tag, canvas=None):
+        c = canvas or panel.body
+        box = c.bbox(tag)
+        return box and (c.winfo_rootx() + (box[0] + box[2]) / 2, c.winfo_rooty() + (box[1] + box[3]) / 2 - c.canvasy(0))
+
+    def click(tag, canvas=None):
+        press(*spot(tag, canvas))
+
+    def words(canvas=None):
+        c = canvas or panel.body
+        return [c.itemcget(i, "text") for i in c.find_all() if c.type(i) == "text"]
+
+    def wait(test, seconds=6):
+        end = time.perf_counter() + seconds
+        while not test() and time.perf_counter() < end:
+            time.sleep(0.03)
+        time.sleep(0.15)
+        return bool(test())
+
+    def picture(name):
+        if pictures:
+            from PIL import ImageGrab
+            time.sleep(0.2)
+            u = app.unit
+            ImageGrab.grab((app.x - round(30 * u), app.y - round(10 * u), app.x + app.wide + round(30 * u), app.y + round(500 * u)), all_screens=True).save(pictures / f"{name}.png")
+
+    def typing(text):
+        app.agent.hands._stop.clear()
+        app.agent.hands.type(text, slow=True)
+        time.sleep(0.25)
+    saved = lambda: json.loads(app_module.SETTINGS.read_text())["brain"]
+
+    def drive():
+        try:
+            app.ready.wait(15)
+            right_click()
+            check("a right-click opens the card", panel.shown and panel.page == "main")
+            check("it shows provider, model and the efforts of this model",
+                  wait(lambda: "High" in words()) and {"OpenRouter", "DeepSeek V4.1 Flash 1214", "Off", "Low", "High", "Max"} <= set(words()) and "Medium" not in words(), words())
+            picture("1-main")
+            asked.clear()
+            click("level-low")
+            check("an effort can be chosen", wait(lambda: app.model.effort == "low" and not panel.trying) and saved()["effort"] == "low")
+            check("and is what the model is told", asked and asked[0]["reasoning"] == {"effort": "low"} and asked[0]["max_tokens"] > 4000, asked[:1])
+            check("the agent uses it", wait(lambda: app.agent.model is app.model))
+            picture("2-low")
+            click("model")
+            check("the list of models", panel.page == "models" and wait(lambda: spot("m-0")) and any("$0.05 in" in x for x in words()), words()[:6])
+            picture("3-models")
+            top = panel.body.canvasy(0)
+            user.mouse_event(0x0800, 0, 0, ctypes.c_uint(-360).value, 0)
+            time.sleep(0.3)
+            check("the wheel scrolls it", panel.body.canvasy(0) > top)
+            typing("always")
+            check("typing searches it", [x for x in words() if x.startswith("A")] == ["Always Thinks"], words())
+            picture("4-search")
+            click("m-0")
+            check("a model can be chosen", wait(lambda: app.model.name == "acme/always-thinks" and not panel.trying) and saved()["model"] == "openrouter:acme/always-thinks")
+            check("one that always thinks has no Off", "Off" not in words() and "Medium" in words() and not app.model.vision, words())
+            click("model")
+            typing("broken")
+            click("m-0")
+            check("a model that fails is not used", wait(lambda: any("did not work" in x for x in words())) and app.model.name == "acme/always-thinks", words())
+            picture("5-failed")
+            click("provider")
+            check("the providers", panel.page == "providers" and {"DeepSeek", "Groq", "Ollama", "Key saved", "Add a key"} <= set(words()), words())
+            picture("6-providers")
+            click("p-groq")
+            check("one without a key asks for it, hidden", panel.page == "key" and panel.field.cget("show") == "\u2022")
+            typing("test-bad-key")
+            picture("7-key")
+            click("save")
+            check("a wrong key is refused", wait(lambda: any("did not accept the key" in x for x in words())) and panel.page == "key", words())
+            typing("test-good-key\n")
+            check("a good one opens the list, without speech models", wait(lambda: panel.page == "models" and "quick-1" in words()) and "whisper-9" not in words(), words())
+            env = models.ENV.read_text().splitlines()
+            check("the key is in .env, and the rest of the file is untouched", env == ["# mine", "OPENROUTER_API_KEY=test-key", "GROQ_API_KEY=test-good-key"], len(env))
+            check("the key is not in the window's settings", "test-good-key" not in app_module.SETTINGS.read_text())
+            click("m-0")
+            check("the provider can be changed", wait(lambda: app.model.provider == "groq" and not panel.trying, 10))
+            click("level-high")
+            check("an effort the model refuses changes nothing, and is said", wait(lambda: any("does not accept" in x for x in words()), 10)
+                  and app.model.effort != "high" and "High" not in words(), words())
+            click("subtitles")
+            check("the old settings are there", not app.subtitles and "New chat" in words())
+            click("chat")
+            check("Show the chat closes the card and opens the chat", app.opened and not panel.shown)
+            app.ui.put(app.toggle_chat)
+            right_click()
+            typing("")
+            app.agent.hands.press("esc")
+            time.sleep(0.3)
+            check("Esc closes it", not panel.shown)
+            l, t, r, b = win32.monitor_rect(app.x, app.y)
+            app.ui.put(lambda: app._go_home((app.x, b - 120)))
+            time.sleep(0.3)
+            right_click()
+            check("with the bar at the bottom, the card opens above it", panel.shown and app.card_top + app.card_high <= app.y and app.card_top >= t)
+            check("and works there", (click("model"), panel.page == "models")[1])
+            app.ui.put(lambda: app.submit("Hello"))
+            app.agent.run = lambda *_a, **_k: (time.sleep(0.5), app_module.wants_answer and __import__("zerodive.agent", fromlist=["Outcome"]).Outcome("done", "Hi."))[1]
+            check("a task closes it", wait(lambda: not panel.shown))
+            models.CHOICE.clear()
+            models.load_choice(app_module.SETTINGS)
+            again = models.Model()
+            check("the choice is still there after a restart", (again.spec, again.effort) == (app.model.spec, app.model.effort) and again.provider == "groq")
+        finally:
+            user.mouse_event(4, 0, 0, 0, 0)
+            app.ui.put(app.quit)
+
+    driver = threading.Thread(target=drive, daemon=True)
+    driver.start()
+    app.root.mainloop()
+    driver.join(5)
+    user.SetCursorPos(*start)
+    print(f"TOTAL {sum(checks)}/{len(checks)}")
+    return 0 if len(checks) == 26 and all(checks) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -20,14 +20,15 @@ from . import ink, win32
 from .agent import Agent, simple_command, wants_answer
 from .eyes import Eyes
 from .hands import Hands
-from .models import ROOT, Model, ModelError
+from .models import CHOICE, ROOT, Model, ModelError, calibrate
 from .overlay import Overlay, click_through, hide_from_capture, never_active
+from .panel import Panel
 from .voice import NO, STOP_WORDS, YES, plain
 
 BG, CARD, INK, DIM, HOT, BLUE = "#585858", "#6a6a6a", "#ffffff", "#d2d2d2", "#ffb27a", "#92c7f9"
 ICONS = "Segoe Fluent Icons"
 MIC, SOUND, SOUND_OFF, CLOSE, SHIELD = "\ue720", "\ue767", "\ue74f", "\ue8bb", "\uea18"
-SETTINGS = ROOT / "window.json"          # the speaker button, subtitles, and where the bar was left
+SETTINGS = ROOT / "window.json"          # the speaker button, subtitles, the chosen model, and where the bar was left
 NEW_CHAT = {"new chat", "start a new chat", "clear the chat", "clear chat"}
 HOTKEY = "Ctrl+Alt+G"
 QUIT = ("", "quit")
@@ -61,6 +62,7 @@ class App:
         self.words = self.hint = ""                # what is being said right now; what a button does
         self.over = False                          # the mouse is on the bar
         self.last_over = 0.0
+        self.pondering = False                     # the model is thinking before it writes
         self.away = False                          # the bar moved aside for a drawing
         self._build()
         if problem:
@@ -126,6 +128,7 @@ class App:
         self.text.tag_configure("step", foreground="#bdbdbd", font=("Segoe UI", -px(12)), spacing3=0)
         self.text.tag_configure("bad", foreground="#ffb4b4")
         self.text.bind("<ButtonRelease-1>", lambda _e: self.toggle_chat())
+        self.panel = Panel(self)                   # what a right-click opens
         for part in (self.entry, self.status):     # a click types, a drag moves the bar
             part.bind("<Button-1>", self._grab)
             part.bind("<B1-Motion>", self._drag)
@@ -235,11 +238,15 @@ class App:
         hole = (x + w - px(6), y + px(3))                     # the middle of the round close button
         self.closer.geometry(f"{px(11)}x{px(11)}+{hole[0] - px(5.5)}+{hole[1] - px(5.5)}")
         left, top = x + (w - self.card_wide) // 2, y + h + px(8)
+        screen = win32.monitor_rect(x + w // 2, y + h // 2)
+        if self.card_high and top + self.card_high > screen[3] and y - px(8) - self.card_high >= screen[1]:
+            top = y - px(8) - self.card_high                  # the bar is low on the screen, so the card goes above it
+        self.card_top = top
         shapes = [((x, y, x + w, y + h), h / 2)]
         if self.card_high:
             self.card.geometry(f"{self.card_wide - 2 * px(7)}x{self.card_high - 2 * px(7)}+{left + px(7)}+{top + px(7)}")
             shapes.append(((left, top, left + self.card_wide, top + self.card_high), 17 * u))
-        c.x, c.y = left - m, y - m
+        c.x, c.y = left - m, min(y, top) - m
         c.clear()
         for (l, t, r, b), radius in shapes:
             for n in range(9):                                # a soft shadow
@@ -259,22 +266,68 @@ class App:
         except OSError:
             pass                                   # only a convenience
 
-    def _menu(self, event) -> None:
-        if self.busy and not self.waiting:
-            return
-        menu = tk.Menu(self.root, tearoff=0, bg=CARD, fg=INK, activebackground=HOT, relief="flat", font=("Segoe UI", -round(13 * self.unit)))
-        ticked = tk.BooleanVar(menu, self.subtitles)
-        menu.add_checkbutton(label="Subtitles when I ask something", variable=ticked, command=self.toggle_subtitles, selectcolor=INK)
-        menu.add_command(label="Hide the chat" if self.opened else "Show the chat", command=self.toggle_chat)
-        menu.add_command(label="New chat", command=self.new_chat)
-        menu.add_command(label="Move back to the top centre", command=lambda: (self._go_home(), self._save(place=None)))
-        menu.add_command(label="Close ZeroDive", command=self.quit)
-        menu.tk_popup(event.x_root, event.y_root)
+    def _menu(self, _event) -> None:
+        if not self.busy and not self.waiting:
+            self.panel.toggle()
+
+    def move_home(self) -> None:
+        self._go_home()
+        self._save(place=None)
+
+    # --- another model ----------------------------------------------------------------------
+    def try_model(self, spec: str, effort: str, known: dict, done) -> None:
+        """Ask the model one small thing first. Only one that answers replaces the model in use."""
+        def work():
+            keep, words, bad, refused = None, "", False, False
+            same = bool(self.model and self.model.spec == spec)          # only the effort changes
+            try:
+                new = Model(spec, effort, known)
+                try:
+                    took = new.check()
+                    words = f"Ready. It answered in {took:.1f} s."
+                    refused = new.refused
+                    if refused and same:
+                        new.close()
+                        raise ModelError(f"it does not accept the thinking effort \u201c{effort}\u201d")
+                    if new.vision and not new.calibrated and not same:
+                        self.ui.put(lambda: self.panel.progress(f"It answered. Checking how {new.title} points at things\u2026"))
+                        good, _ = calibrate(new)
+                        if not good and new.vision:
+                            words, bad = "It works, but it points badly at things in pictures. Buttons that Windows can name are fine.", True
+                    if refused:                # it thinks as much as it likes, and there is nothing to choose
+                        known["levels"], new.levels, new.effort = [], [], ""
+                    keep = new
+                except ModelError as e:
+                    if e.status != 429:
+                        new.close()
+                        raise
+                    keep, words, bad = new, "Chosen, but it is busy right now or its free limit is used up.", True
+            except ModelError as e:
+                still = f" Still using {self.model.title}." if self.model else ""
+                words, bad = f"{known['title']} did not work: {str(e)[:150].rstrip('.')}.{still}", True
+                if refused:
+                    words = f"{known['title']} does not accept this thinking effort. Nothing was changed."
+            except Exception as e:  # noqa: BLE001 - never leave the card saying "Trying"
+                words, bad = f"That did not work: {type(e).__name__}: {str(e)[:120]}", True
+
+            def show():
+                if refused and same and self.model and self.model.levels:
+                    self.model.levels = [x for x in self.model.levels if x != effort]
+                if keep:
+                    self.model = keep
+                    brain = {**known, "model": spec, "effort": keep.effort, "vision": keep.vision}
+                    CHOICE.clear()
+                    CHOICE.update(brain)
+                    self._save(brain=brain)
+                    self.jobs.put(keep)            # the agent changes over between two tasks
+                done(words, bad)
+            self.ui.put(show)
+        threading.Thread(target=work, daemon=True).start()
 
     # --- asking for permission --------------------------------------------------------------
-    def _plate(self, wide: int, high: int, radius: float, colour: str) -> ImageTk.PhotoImage:
+    def _plate(self, wide: int, high: int, radius: float, colour: str, ground: str = BG) -> ImageTk.PhotoImage:
         """A smooth rounded shape; Tk's own have jagged edges."""
-        image = Image.new("RGB", (wide * 4, high * 4), BG)
+        image = Image.new("RGB", (wide * 4, high * 4), ground)
         ImageDraw.Draw(image).rounded_rectangle((0, 0, wide * 4 - 1, high * 4 - 1), radius * 4, fill=colour)
         return ImageTk.PhotoImage(image.resize((wide, high), Image.Resampling.LANCZOS), master=self.root)
 
@@ -338,6 +391,8 @@ class App:
         shown = self.card_high > 0
         if self.waiting == "confirm":
             self.card_high = self.permit_high + 2 * round(7 * self.unit)
+        elif self.panel.shown:
+            self.card_high = self.panel.high + 2 * round(7 * self.unit)
         elif self.said and (self.opened or self.waiting or time.perf_counter() < self.show_until):
             u = self.unit
             if not shown:
@@ -426,7 +481,7 @@ class App:
         elif self.waiting:
             words, colour = "Say yes or no" if self.waiting == "confirm" else "Say or type your answer", BLUE
         elif self.busy:
-            words, colour = 'Working\u2026 Esc to stop', BLUE
+            words, colour = 'Thinking\u2026 Esc to stop' if self.pondering else 'Working\u2026 Esc to stop', BLUE
         elif self.want_voice and not self.ear:
             words, colour = "Starting voice\u2026", DIM
         else:
@@ -442,6 +497,10 @@ class App:
         if self.closing:
             return
         self._hover()
+        pondering = bool(self.busy and self.model and self.model.thinking)
+        if pondering != self.pondering:
+            self.pondering = pondering
+            self._show_status()
         c, u, now = self.button_mic, self.unit, time.perf_counter()
         c.delete("all")
         if self.ear and self.ear.on:
@@ -470,9 +529,15 @@ class App:
             action()
         if self.closing:
             return
-        if not self.opened and not self.waiting and self.card_high and time.perf_counter() > self.show_until:
+        if self.panel.shown:
+            front = win32.foreground()
+            if front == self.parts[1]:
+                self.panel.focused = True
+            elif self.panel.focused and front and front != self.parts[0]:
+                self.panel.close()                     # the user clicked somewhere else
+        elif not self.opened and not self.waiting and self.card_high and time.perf_counter() > self.show_until:
             x, y = win32.cursor()
-            l, t = self.x - round(15 * self.unit), self.y
+            l, t = self.x - round(15 * self.unit), min(self.y, self.card_top)
             if self.busy or l <= x < l + self.card_wide and t <= y < t + self.high + self.card_high + 10:
                 self.show_until = time.perf_counter() + 1      # still in use
             else:
@@ -524,8 +589,12 @@ class App:
         if self.mouth:
             self.mouth.hush()
         if words in STOP_WORDS:
+            waiting = []
             while not self.jobs.empty():           # also what was still to come
-                self.jobs.get_nowait()
+                waiting.append(self.jobs.get_nowait())
+            for job in waiting:
+                if isinstance(job, Model):         # but a newly chosen model stays chosen
+                    self.jobs.put(job)
             if self.busy and self.agent:
                 self.agent.hands.stop("you said stop")
             elif self.agent:
@@ -579,6 +648,7 @@ class App:
             self.answers.get_nowait()
 
         def show():
+            self.panel.close()
             self.waiting = kind
             if kind == "confirm":
                 self._draw_permit(question, time.perf_counter() + seconds)
@@ -658,6 +728,12 @@ class App:
             if task is None:
                 self.agent.runner.clear_marks()
                 continue
+            if isinstance(task, Model):
+                old = self.agent.model
+                self.agent.use(task)
+                if old and old is not task:
+                    old.close()
+                continue
             if task == QUIT:
                 overlay.close()
                 eyes.close()
@@ -668,6 +744,7 @@ class App:
     def _run(self, task: str, during: str = "") -> None:
         self.doing = f"{during} ... {task}"[-600:] if during else task
         def begin():
+            self.panel.close()
             self.busy = True
             self._reachable(False)
             self._show_status()

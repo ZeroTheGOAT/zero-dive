@@ -1,9 +1,15 @@
 """One streaming client for every provider that speaks the OpenAI chat format, hosted or local."""
 from __future__ import annotations
 
+import base64
+import io
 import json
 import os
+import random
+import re
+import statistics
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Iterator
@@ -11,6 +17,8 @@ from typing import Iterator
 import httpx
 
 ROOT = Path(__file__).resolve().parents[1]
+ENV = ROOT / ".env"
+WINDOW = ROOT / "window.json"       # holds what was chosen in the window, under "brain"
 SETTINGS = ROOT / ".zerodive.json"  # what `calibrate` learned about each model; no secrets
 
 
@@ -42,14 +50,76 @@ PROVIDERS = {
 FREE_BACKUPS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
 
 
+TITLES = {"deepseek": "DeepSeek", "openrouter": "OpenRouter", "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google Gemini",
+          "moonshot": "Moonshot (Kimi)", "fireworks": "Fireworks", "groq": "Groq", "ollama": "Ollama", "lmstudio": "LM Studio",
+          "custom": "Other address"}
+LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+# Thinking counts against the length of the reply, so it gets room of its own.
+ROOM = {"none": 0, "minimal": 2000, "low": 4000, "medium": 8000, "high": 12000, "xhigh": 24000, "max": 24000}
+_NOT_CHAT = re.compile(r"embed|tts|whisper|audio|image|moderation|realtime|transcri|dall-e|sora|veo|imagen|live|rerank|guard|aqa|deep-research|antigravity|computer-use|robotics|lyria|nano-banana|morph-v3|relace-|:batch$")
+
+
+def levels_of(provider: str, model: str) -> list[str]:
+    """Thinking efforts a provider's own documentation lists. OpenRouter says it per model instead, see `list_models`."""
+    if provider == "deepseek":
+        return ["none", "low", "high", "max"]
+    if provider == "openai":
+        return ["none", "low", "medium", "high", "xhigh"]
+    if provider == "gemini":
+        if "2.5" in model:
+            return ["none", "low", "medium", "high"]
+        return ["low", "medium", "high"] if re.search(r"gemini-4", model) else ["minimal", "low", "medium", "high"]
+    if provider == "moonshot":
+        return ["low", "high", "max"]
+    if provider == "anthropic":
+        return []                    # its OpenAI-style address ignores the effort
+    return ["none", "low", "medium", "high"]
+
+
+def nearest(effort: str, levels: list[str]) -> str:
+    """The same effort if the model has it, else the next lower one, else its lowest."""
+    if not levels:
+        return ""
+    at = LEVELS.index(effort) if effort in LEVELS else 0
+    return max((x for x in levels if LEVELS.index(x) <= at), key=LEVELS.index, default=min(levels, key=LEVELS.index))
+
+
 class ModelError(Exception):
-    pass
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
 
 
 CONFIG: dict[str, str] = {}  # only what is in ZeroDive's own .env
+CHOICE: dict = {}            # what was chosen in the window: model, effort, title, levels, vision, most
 
 
-def load_env(path: Path = ROOT / ".env") -> None:
+def load_choice(path: Path = WINDOW) -> None:
+    try:
+        brain = json.loads(path.read_text("utf-8")).get("brain")
+    except (OSError, ValueError, AttributeError):
+        brain = None
+    if isinstance(brain, dict) and brain.get("model"):
+        CHOICE.clear()
+        CHOICE.update(brain)
+
+
+def save_env(name: str, value: str) -> None:
+    """Write one setting to .env and leave every other line as it is."""
+    value = value.strip()
+    if not value or re.search(r"\s", value):
+        raise ValueError("no spaces, please")
+    rows = ENV.read_text(encoding="utf-8-sig").splitlines() if ENV.exists() else []
+    at = [i for i, row in enumerate(rows) if row.strip().partition("=")[0].strip() == name]
+    if at:
+        rows[at[-1]] = f"{name}={value}"
+    else:
+        rows.append(f"{name}={value}")
+    ENV.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    CONFIG[name] = value
+
+
+def load_env(path: Path = ENV) -> None:
     """Keys set in Windows for other tools are left alone unless .env says ZERODIVE_USE_SYSTEM_KEYS=1."""
     if path.exists():
         for line in path.read_text(encoding="utf-8-sig").splitlines():
@@ -60,11 +130,12 @@ def load_env(path: Path = ROOT / ".env") -> None:
         for p in PROVIDERS.values():
             if p.key and os.environ.get(p.key):
                 CONFIG.setdefault(p.key, os.environ[p.key])
+    load_choice()
 
 
 def pick(spec: str = "") -> tuple[str, str]:
     """'deepseek', 'openrouter:qwen/qwen4-35b-a3b', or nothing: the first provider with a key."""
-    spec = spec or CONFIG.get("ZERODIVE_MODEL", "")
+    spec = spec or CHOICE.get("model", "") or CONFIG.get("ZERODIVE_MODEL", "")
     if spec:
         name, _, model = spec.partition(":")
         if name not in PROVIDERS:
@@ -88,34 +159,134 @@ class Timing:
     tokens_out: int = 0
 
 
+def address(provider: str) -> tuple[str, dict]:
+    """Where a provider is, and the headers it wants."""
+    p = PROVIDERS[provider]
+    url = (CONFIG.get("ZERODIVE_BASE_URL", "") if provider == "custom" else p.url).rstrip("/")
+    if not url:
+        raise ModelError("the address (ZERODIVE_BASE_URL) is not set")
+    key = CONFIG.get(p.key, "") if p.key else ""
+    if p.key and not key and provider != "custom":
+        raise ModelError(f"{p.key} is not set. Right-click the bar to add it, or put it in the .env file")
+    return url, {"Authorization": f"Bearer {key}"} if key else {}
+
+
+@dataclass
+class Offer:
+    """One model in a provider's list."""
+    id: str
+    title: str
+    price: str = ""
+    vision: bool = True
+    levels: list[str] | None = None
+    most: int = 0            # the longest reply it can write, thinking included
+    created: float = 0
+
+
+def list_models(provider: str) -> list[Offer]:
+    url, headers = address(provider)
+    if provider == "anthropic":
+        headers = {"x-api-key": CONFIG.get("ANTHROPIC_API_KEY", ""), "anthropic-version": "2023-06-01"}
+    title = TITLES[provider]
+    try:
+        r = httpx.get(url + "/models", headers=headers, params={"limit": 1000} if provider == "anthropic" else None, timeout=20)
+    except httpx.HTTPError as e:
+        raise ModelError(f"{title} is not running on this PC" if provider in ("ollama", "lmstudio") else f"could not reach {title}") from e
+    if r.status_code in (400, 401, 403):
+        raise ModelError(f"{title} did not accept the key", 401)
+    try:
+        rows = r.json()["data"]
+        assert r.status_code == 200
+    except (ValueError, KeyError, TypeError, AssertionError) as e:
+        raise ModelError(f"{title} did not send its list of models ({r.status_code})", r.status_code) from e
+    found = []
+    for m in rows:
+        name = str(m.get("id", "")).removeprefix("models/")
+        if not name or _NOT_CHAT.search(name.lower()) and provider != "custom":
+            continue
+        offer = Offer(name, str(m.get("display_name") or m.get("name") or name).split(": ", 1)[-1], created=m.get("created") or 0)
+        if provider == "openrouter":
+            kinds, price, think = m.get("architecture") or {}, m.get("pricing") or {}, m.get("reasoning") or {}
+            if "text" not in (kinds.get("output_modalities") or ["text"]):
+                continue
+            offer.vision = "image" in (kinds.get("input_modalities") or [])
+            offer.most = (m.get("top_provider") or {}).get("max_completion_tokens") or 0
+            can = [x for x in LEVELS if x in (think.get("supported_efforts") or [])]
+            if not can and think and "supported_efforts" in think:
+                can = LEVELS[:]                                    # null: every effort is accepted
+            offer.levels = [x for x in can if x != "none" or not think.get("mandatory")]
+            try:
+                a, b = float(price["prompt"]) * 1e6, float(price["completion"]) * 1e6
+                offer.price = "Free" if a == b == 0 else "" if a < 0 else f"${a:.2f} in \u00b7 ${b:.2f} out"
+            except (KeyError, TypeError, ValueError):
+                pass
+        found.append(offer)
+    best = PROVIDERS[provider].model
+    return sorted(found, key=lambda o: (o.id != best, -float(o.created) if isinstance(o.created, (int, float)) else 0, o.title.lower()))
+
+
+def _reason(problem: str) -> str:
+    """The sentence inside a provider's error message."""
+    try:
+        found = json.loads(problem)
+        found = found[0] if isinstance(found, list) else found
+        found = found.get("error", found)
+        return str(found.get("message") or found) if isinstance(found, dict) else str(found)
+    except (ValueError, AttributeError, IndexError):
+        return problem
+
+
 class Model:
-    def __init__(self, spec: str = ""):
+    def __init__(self, spec: str = "", effort: str = "", known: dict | None = None):
+        """`known` is what the provider's list says about this model: title, levels, vision, most."""
         self.provider, self.name = pick(spec)
+        self.spec = f"{self.provider}:{self.name}"
+        if known is None and self.spec == CHOICE.get("model"):
+            known, effort = CHOICE, effort or CHOICE.get("effort", "")
+        known = known or {}
         p = PROVIDERS[self.provider]
-        self.url = (CONFIG.get("ZERODIVE_BASE_URL", "") if self.provider == "custom" else p.url).rstrip("/")
-        if not self.url:
-            raise ModelError("set ZERODIVE_BASE_URL for the custom provider")
-        key = CONFIG.get(p.key, "") if p.key else ""
-        if p.key and not key and self.provider != "custom":
-            raise ModelError(f"{p.key} is not set. Put it in the .env file")
-        self.extra = dict(p.extra)
+        self.url, headers = address(self.provider)
+        self.title = known.get("title") or self.name.rpartition("/")[2]
+        self.levels = known["levels"] if known.get("levels") is not None else None if self.provider == "openrouter" else levels_of(self.provider, self.name)
+        self.most = known.get("most") or 0
+        self.effort, self.refused = effort, False
+        self.thinking = False            # it is thinking right now
+        self.tick = lambda: None         # the agent puts its "was I stopped?" here
+        self.extra = self._switches(p, effort)
+        self.room = ROOM[effort] if effort else 0 if p.extra else 4000
         if self.provider == "openrouter" and self.name == "deepseek/deepseek-v4.1-flash-1214":
             # The quickest hosts that got every trial command right; others step in if both are down.
             self.extra["provider"] = {"order": ["morph/fp8", "relace/prime"], "allow_fallbacks": True}
         if self.provider == "openrouter" and self.name.endswith(":free") and CONFIG.get("ZERODIVE_BACKUPS") == "1":
             # Free models are often busy. OpenRouter then moves on to the next one in this list.
             self.extra["models"] = [self.name] + [m for m in FREE_BACKUPS if m != self.name]
-        self.vision = p.vision and CONFIG.get("ZERODIVE_VISION", "auto") != "never"
+        self.vision = p.vision and known.get("vision", True) and CONFIG.get("ZERODIVE_VISION", "auto") != "never"
         self.timing = Timing()
         self.sleep = time.sleep          # the agent swaps in a sleep that Esc can interrupt
-        headers = {"Authorization": f"Bearer {key}"} if key else {}
-        self.http = httpx.Client(http2=True, headers=headers, timeout=httpx.Timeout(60, connect=10),
+        self.http = httpx.Client(http2=True, headers=headers, timeout=httpx.Timeout(180 if self.room else 60, connect=10),
                                  limits=httpx.Limits(keepalive_expiry=300))
         saved = {}
         if SETTINGS.exists():
             saved = json.loads(SETTINGS.read_text(encoding="utf-8")).get(f"{self.provider}:{self.name}", {})
         self.scale, self.swap = saved.get("scale", "1000"), saved.get("swap", False)
         self.calibrated = bool(saved)
+
+    def _switches(self, p: Provider, effort: str) -> dict:
+        """How this provider wants to hear the thinking effort. Without one: thinking off, where that is possible."""
+        if not effort:
+            return dict(p.extra)
+        if self.provider == "openrouter":
+            return {**p.extra, "reasoning": {"enabled": False} if effort == "none" else {"effort": effort}}
+        if self.provider == "deepseek":
+            return dict(p.extra) if effort == "none" else {"thinking": {"type": "enabled"}, "reasoning_effort": effort}
+        return {} if self.provider == "anthropic" else {"reasoning_effort": effort}
+
+    def check(self) -> float:
+        """One tiny request, to know that the model answers before it is used. Returns the seconds it took."""
+        started = time.perf_counter()
+        if not "".join(self.stream("You are being tested.", "Reply with the one word: ready", max_tokens=200, tries=1)).strip():
+            raise ModelError("it sent an empty answer")
+        return time.perf_counter() - started
 
     def close(self) -> None:
         self.http.close()
@@ -133,33 +304,36 @@ class Model:
         data[f"{self.provider}:{self.name}"] = {"scale": scale, "swap": swap}
         SETTINGS.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
-    def stream(self, system: str, text: str, image: str = "", max_tokens: int = 1200) -> Iterator[str]:
+    def stream(self, system: str, text: str, image: str = "", max_tokens: int = 1200, tries: int = 4) -> Iterator[str]:
         """Yield the reply as it is written. Closing the generator stops the request."""
         content: object = text
         if image:
             content = [{"type": "text", "text": text},
                        {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}}]
-        body = {"model": self.name, "stream": True, "max_tokens": max_tokens, "stream_options": {"include_usage": True},
+        body = {"model": self.name, "stream": True, "max_tokens": self._length(max_tokens), "stream_options": {"include_usage": True},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
         self.timing = t = Timing()
         for attempt in range(4):
-            started, got_text = time.perf_counter(), False
+            started, got_text, ended = time.perf_counter(), False, ""
+            last = attempt >= tries - 1
             try:
                 with self.http.stream("POST", self.url + "/chat/completions", json={**body, **self.extra}) as r:
                     if r.status_code >= 400:
                         problem = r.read().decode("utf-8", "replace")[:400]
-                        if r.status_code in (400, 422) and self._drop_unsupported(problem, body):
+                        if r.status_code in (400, 422) and attempt < 3 and self._drop_unsupported(problem, body, max_tokens):
+                            tries = max(tries, attempt + 2)
                             continue
-                        if r.status_code in (429, 500, 502, 503, 529) and attempt < 3:
+                        if r.status_code in (429, 500, 502, 503, 529) and not last:
                             # Free models share a busy limit that takes seconds to clear; each try may count against the day.
                             wait = (3 if r.status_code == 429 else 0.5) * 2 ** attempt
                             asked = r.headers.get("retry-after", "")
                             self.sleep(min(float(asked) if asked.replace(".", "", 1).isdigit() else wait, 15))
                             continue
                         if r.status_code == 429:
-                            raise ModelError("The AI model is busy or its free limit is used up. Try again in a minute.")
-                        raise ModelError(f"{self.provider} answered {r.status_code}: {problem}")
+                            raise ModelError("The AI model is busy or its free limit is used up. Try again in a minute.", 429)
+                        raise ModelError(f"{TITLES[self.provider]} answered {r.status_code}: {_reason(problem)}", r.status_code)
                     for line in r.iter_lines():
+                        self.tick()              # thinking can take long, and Esc must work meanwhile
                         if not line.startswith("data:"):
                             continue
                         data = line[5:].strip()
@@ -172,26 +346,46 @@ class Model:
                             t.tokens_in, t.tokens_out = use.get("prompt_tokens", 0), use.get("completion_tokens", 0)
                             t.tokens_cached = (use.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
                         for choice in chunk.get("choices") or []:
-                            piece = (choice.get("delta") or {}).get("content")
+                            delta = choice.get("delta") or {}
+                            piece = delta.get("content")
+                            ended = choice.get("finish_reason") or ended
+                            if not piece and (delta.get("reasoning") or delta.get("reasoning_content")):
+                                self.thinking = True
                             if piece:
+                                self.thinking = False
                                 if not got_text:
                                     got_text, t.first = True, (time.perf_counter() - started) * 1000
                                 yield piece
                     t.total = (time.perf_counter() - started) * 1000
+                    if ended == "length" and not got_text:
+                        raise ModelError("the model used up its whole reply on thinking. Choose a lower thinking effort")
                     return
             except httpx.HTTPError as e:
-                if got_text or attempt == 3:  # never replay a half-run script
+                if got_text or last:  # never replay a half-run script
                     raise ModelError(f"lost the connection to {self.provider}: {type(e).__name__}") from e
                 self.sleep(0.3)
+            finally:
+                self.thinking = False
         raise ModelError(f"{self.provider} did not accept the request")
 
-    def _drop_unsupported(self, problem: str, body: dict) -> bool:
+    def _length(self, words: int) -> int:
+        return min(words + self.room, self.most) if self.most else words + self.room
+
+    def _drop_unsupported(self, problem: str, body: dict, words: int = 1200) -> bool:
         """Some models reject the thinking switch or an optional field. Drop what is named and try again."""
         low = problem.lower()
         for name in list(self.extra):
             if name in low or ("reasoning" in name and "reasoning" in low) or ("thinking" in name and "thinking" in low):
                 del self.extra[name]
+                if name in ("reasoning", "reasoning_effort", "thinking"):
+                    # Now the model thinks as much as it likes, so leave it room.
+                    self.refused, self.room = bool(self.effort), max(self.room, ROOM["high"])
+                    body["max_completion_tokens" if "max_completion_tokens" in body else "max_tokens"] = self._length(words)
                 return True
+        content = body["messages"][1]["content"]
+        if isinstance(content, list) and "image" in low:
+            body["messages"][1]["content"], self.vision = content[0]["text"], False      # it cannot see pictures
+            return True
         if "max_completion_tokens" in low and "max_tokens" in body:
             body["max_completion_tokens"] = body.pop("max_tokens")
             return True
@@ -211,3 +405,46 @@ def lines(pieces: Iterator[str]) -> Iterator[str]:
             yield line
     if buffer.strip():
         yield buffer
+
+
+COORDS = {"1000": "x and y each run from 0 to 1000 across the picture", "px": "x and y are pixels of the picture",
+          "1": "x and y each run from 0 to 1 across the picture"}
+
+
+def calibrate(model: Model) -> tuple[bool, str]:
+    """Models disagree on how to write a position. Show dots at known places and see which reading fits."""
+    from PIL import Image, ImageDraw
+    size, rnd = (1280, 720), random.Random(11)
+    places = [(rnd.randint(80, 1200), rnd.randint(60, 660)) for _ in range(6)]
+
+    def ask(place):
+        x, y = place
+        im = Image.new("RGB", size, "#e9edf2")
+        ImageDraw.Draw(im).ellipse((x - 11, y - 11, x + 11, y + 11), fill="#d22")
+        buf = io.BytesIO()
+        im.save(buf, "JPEG", quality=92)
+        try:
+            reply = "".join(model.stream(f"You find things in pictures. {COORDS['1000']}. Reply with only: x,y",
+                                         "Where is the centre of the red dot?", base64.b64encode(buf.getvalue()).decode(), 300, tries=2))
+        except ModelError:
+            return None
+        m = re.search(r"(-?\d+(?:\.\d+)?)\D+?(-?\d+(?:\.\d+)?)", reply)
+        return m and (place, (float(m[1]), float(m[2])))
+    with ThreadPoolExecutor(3) as pool:
+        got = [x for x in pool.map(ask, places) if x]
+    if len(got) < 4:
+        return False, "this model did not give usable positions"
+    best = None
+    for scale, (w, h) in {"1000": (1000, 1000), "px": size, "1": (1, 1)}.items():
+        for swap in (False, True):
+            errors = []
+            for (x, y), (a, b) in got:
+                a, b = (b, a) if swap else (a, b)
+                errors.append(max(abs(a / w * size[0] - x), abs(b / h * size[1] - y)))
+            found = (statistics.median(errors), max(errors), scale, swap)
+            best = min(best or found, found)
+    median, worst, scale, swap = best
+    if median > 25:
+        return False, f"positions are off by {median:.0f} px"
+    model.save_scale(scale, swap)
+    return True, f"{COORDS[scale]}{', y first' if swap else ''}; off by {median:.0f} px typically, {worst:.0f} px at worst"

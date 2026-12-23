@@ -2,18 +2,14 @@
 from __future__ import annotations
 
 import argparse
-import base64
-import io
 import os
-import random
-import re
 import statistics
 import sys
 import threading
 import time
 
-from . import win32
-from .agent import COORDS, Agent
+from . import models, win32
+from .agent import Agent
 from .eyes import ACTIONABLE, Eyes
 from .hands import Hands
 from .overlay import Overlay
@@ -61,41 +57,12 @@ def doctor(spec: str) -> int:
 
 
 def calibrate(spec: str) -> int:
-    """Models disagree on how to write a position. Show dots at known places and see which reading fits."""
-    from PIL import Image, ImageDraw
-    model, size, rnd = Model(spec), (1280, 720), random.Random(11)
-    dots, answers = [], []
-    for _ in range(6):
-        x, y = rnd.randint(80, 1200), rnd.randint(60, 660)
-        im = Image.new("RGB", size, "#e9edf2")
-        ImageDraw.Draw(im).ellipse((x - 11, y - 11, x + 11, y + 11), fill="#d22")
-        buf = io.BytesIO()
-        im.save(buf, "PNG")
-        reply = "".join(model.stream(f"You find things in pictures. {COORDS['1000']}. Reply with only: x,y",
-                                     "Where is the centre of the red dot?", base64.b64encode(buf.getvalue()).decode(), 300))
-        m = re.search(r"(-?\d+(?:\.\d+)?)\D+?(-?\d+(?:\.\d+)?)", reply)
-        if m:
-            dots.append((x, y))
-            answers.append((float(m[1]), float(m[2])))
-    if len(dots) < 4:
-        print("This model did not give usable positions. ZeroDive will still work from the list of controls.")
-        return 1
-    best = None
-    for scale, (w, h) in {"1000": (1000, 1000), "px": size, "1": (1, 1)}.items():
-        for swap in (False, True):
-            errors = []
-            for (x, y), (a, b) in zip(dots, answers):
-                a, b = (b, a) if swap else (a, b)
-                errors.append(max(abs(a / w * size[0] - x), abs(b / h * size[1] - y)))
-            found = (statistics.median(errors), max(errors), scale, swap)
-            best = min(best or found, found)
-    median, worst, scale, swap = best
-    print(f"{model.provider}:{model.name}: {COORDS[scale]}{', y first' if swap else ''}; off by {median:.0f} px typically, {worst:.0f} px at worst")
-    if median > 25:
-        print("Too inaccurate to click by position. Not saved; prefer another model for apps that hide their controls.")
-        return 1
-    model.save_scale(scale, swap)
-    return 0
+    model = Model(spec)
+    good, words = models.calibrate(model)
+    print(f"{model.spec}: {words}")
+    if not good:
+        print("ZeroDive still works from the list of controls. Prefer another model for apps that hide their controls.")
+    return 0 if good else 1
 
 
 def main() -> int:

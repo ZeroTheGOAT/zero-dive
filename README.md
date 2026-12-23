@@ -10,7 +10,7 @@ Needs Windows and Python 3.13. After downloading, run these once in this folder:
 
 1. Copy `.env.example` to `.env` and put in one key (DeepSeek or OpenRouter is the cheapest start).
 2. Check everything: `.venv\Scripts\python -m zerodive doctor`
-3. Once per model: `.venv\Scripts\python -m zerodive calibrate`
+3. Only for a model set in `.env`: `.venv\Scripts\python -m zerodive calibrate`. Models chosen in the window are checked by themselves.
 4. Double-click `ZeroDive.exe`. Keep it in this folder; for the desktop or taskbar, make a shortcut to it or pin it. (`launcher\build.cmd` builds it again.)
 
 A small bar opens at the top of the screen with the microphone on. Drag it anywhere; the X appears when the mouse is on it. Say what you want, for example:
@@ -22,6 +22,8 @@ A small bar opens at the top of the screen with the microphone on. Drag it anywh
 - "Stop."
 
 The speaker button turns its spoken answers off or on, and ZeroDive remembers that. The speaker, mic and close buttons also work while a task is running. Subtitles appear only when you ask something, or when a command fails or needs your OK. To turn them off, right-click the bar and untick "Subtitles when I ask something"; "Show the chat" in the same menu has everything that was said. `Ctrl+Alt+G` turns the microphone on and off. It also turns itself off after 3 quiet minutes. You can type instead. One task without the window: `.venv\Scripts\python -m zerodive "open calculator"`. Choose a model with `-m openrouter:openai/gpt-6-luna`.
+
+**To change the model:** right-click the bar. Choose the provider, the model and the thinking effort (only the efforts that model offers are shown). If a provider has no key yet, paste one there; it is kept in `.env` on this PC. ZeroDive asks the new model one tiny question first and keeps the old one if it does not answer; the first time, it also checks with six small pictures how well the model points at things. This choice is remembered and comes before `ZERODIVE_MODEL` in `.env`. Off is the quickest; more thinking is slower and costs more. Claude's own address does not take an effort; through OpenRouter it does.
 
 **To stop it:** say "stop" or press Esc. You can move the mouse while it works. If you click into another program, it goes back to its own window; if you click while it is typing, it stops, so the text cannot end up in the wrong place.
 
@@ -53,6 +55,7 @@ No real AI model was used for this first table. Clicks and typing are scored by 
 | Drawings in the right place, following a moved window (`marks_test.py`) | 19/19 | |
 | Clicks while someone keeps moving the mouse, and clicks elsewhere (`accuracy.py jiggle`) | 43/43 | about 140 ms |
 | The bar under a real mouse: speaker, typing, dragging, X, subtitles, permission (`bar_test.py`), also during a task | 27/27 | |
+| The settings card under a real mouse: provider, key, model search, thinking effort, errors (`panel_test.py`, stand-in providers) | 26/26 | |
 | Spoken commands heard exactly (synthetic US voices) | 14/14 | 0.62 s after you stop talking |
 | Spoken commands through the bar to clicks and drawings | 13/13 | |
 
@@ -76,6 +79,7 @@ Run them again (they take over the mouse for about a minute, after the PC has be
 .venv\Scripts\python bench\end_to_end.py
 .venv\Scripts\python bench\marks_test.py
 .venv\Scripts\python bench\bar_test.py
+.venv\Scripts\python bench\panel_test.py
 .venv\Scripts\python bench\draw_real.py
 .venv\Scripts\python bench\voice_test.py
 .venv\Scripts\python bench\voice_control.py

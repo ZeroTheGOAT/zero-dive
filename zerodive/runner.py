@@ -171,6 +171,7 @@ class Runner:
         self.overlay = overlay
         self.locate = None               # asks the model where something is in the picture of the window
         self.task = ""                   # what the user asked, to catch mix-ups
+        self.closed = (0, "")            # the window that was just closed: handle, title
         self.marks: list[Mark] = []
         self._marked_at = 0.0
         self._drawn = 0                  # how many drawings so far; each gets a number of its own
@@ -193,6 +194,8 @@ class Runner:
         try:
             self.hands.check()
             self.hands.regain()
+            if action.verb not in ("expect", "wait", "close"):
+                self.closed = (0, "")
             result = getattr(self, "do_" + action.verb)(action)
         except Miss as e:
             result = Result("fail", str(e))
@@ -771,6 +774,8 @@ class Runner:
         kind = a.words[0]
         if kind == "window":
             return bool(scene.window and norm(a.text) in norm(scene.window.title))
+        if kind == "gone" and self._was_closed(a.text):
+            return True
         if kind == "gone":
             return not self._has_text(scene, a.text)
         if kind == "value":
@@ -785,6 +790,12 @@ class Runner:
             return any(norm(a.text) in norm(c.value) or norm(a.text) in norm(c.name) or
                        norm(a.text) in c.state.split() for c in found)
         return self._has_text(scene, a.text)
+
+    def _was_closed(self, name: str) -> bool:
+        """Right after closing Calculator, gone "Calculator" means its window, not that word in the window behind it."""
+        hwnd, title = self.closed
+        same = bool(norm(name)) and norm(name) in (norm(title), norm(title).rpartition("- ")[2], norm(title) + " window")
+        return same and not (win32.user32.IsWindow(hwnd) and win32.user32.IsWindowVisible(hwnd) and not win32._cloaked(hwnd))
 
     def do_expect(self, a: Action) -> Result:
         return self._until(lambda s: self.holds(a, s), 3, "confirmed", f"not true: {a.raw}")
@@ -859,6 +870,7 @@ class Runner:
         win32.user32.PostMessageW(win.hwnd, 0x0010, 0, 0)
         gone = lambda: not win32.user32.IsWindow(win.hwnd) or not win32.user32.IsWindowVisible(win.hwnd) or win32._cloaked(win.hwnd)
         if self._settle(gone, 3):
+            self.closed = (win.hwnd, win.title)
             return Result("ok", f'closed "{win.title[:60]}"')
         win32.activate(win.hwnd)
         return Result("fail", f'"{win.title[:60]}" is still open; it may be asking something')
