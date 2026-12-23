@@ -23,7 +23,7 @@ from .hands import Hands
 from .models import CHOICE, ROOT, Model, ModelError, calibrate
 from .overlay import Overlay, click_through, hide_from_capture, never_active
 from .panel import Panel
-from .voice import NO, STOP_WORDS, YES, plain
+from .voice import STOP_WORDS, permission, plain
 
 BG, CARD, INK, DIM, HOT, BLUE = "#585858", "#6a6a6a", "#ffffff", "#d2d2d2", "#ffb27a", "#92c7f9"
 ICONS = "Segoe Fluent Icons"
@@ -120,6 +120,7 @@ class App:
             part.attributes("-topmost", True)
         self.permit = tk.Canvas(self.card, bg=BG, highlightthickness=0, bd=0)       # Allow / Don't allow
         self.permit_high, self.permit_until, self.permit_heard = 0, 0.0, ""
+        self.permit_question = ""
         self.text = tk.Text(self.card, bg=BG, fg=INK, relief="flat", font=("Segoe UI", -px(14)), wrap="word", state="disabled",
                             highlightthickness=0, bd=0, padx=px(8), pady=px(3), spacing3=px(4), cursor="hand2", height=1, takefocus=0)
         self.text.pack(side="top", fill="both", expand=True)
@@ -513,7 +514,7 @@ class App:
             c.create_text(13 * u, 13 * u, text=MIC, font=(ICONS, -round(17 * u)), fill=DIM)
         if self.waiting == "confirm":
             left = max(0, math.ceil(self.permit_until - now))
-            self.permit.itemconfigure("hint", text=(self.permit_heard or "Or say \u201cyes\u201d or \u201cno\u201d") + f"  \u00b7  {left} s")
+            self.permit.itemconfigure("hint", text=(self.permit_heard or "Or say yes, no, or what to do instead") + f"  \u00b7  {left} s")
         self.root.after(45, self._animate)
 
     def _partial(self, text: str) -> None:
@@ -576,10 +577,13 @@ class App:
         if not words:
             return
         if self.waiting == "confirm":
-            if words in NO or words in YES and (not over or words.split()[0] in ("yes", "yeah", "yep")):
-                self._decide(words in YES)
-            else:
+            answer = permission(text, self.permit_question, over)
+            if answer is None:
                 self.permit_heard = f'I heard \u201c{text[:24]}\u201d. Say yes or no'
+                return
+            if isinstance(answer, str):            # neither yes nor no: it is not done, and the task goes on with these words
+                self._add("you", text, None)
+            self._decide(answer)
             return
         if self.waiting == "ask":
             self._add("you", text, None)
@@ -640,8 +644,10 @@ class App:
     def _ask(self, question: str) -> str:
         return self._wait("ask", question, 180) or "(no answer)"
 
-    def _confirm(self, question: str) -> bool:
-        return self._wait("confirm", question.replace("\n\nAllow it?", ""), 60) is True
+    def _confirm(self, question: str) -> bool | str:
+        """True, False, or what the user wants instead."""
+        answer = self._wait("confirm", question.replace("\n\nAllow it?", ""), 60)
+        return answer if isinstance(answer, str) else answer is True
 
     def _wait(self, kind: str, question: str, seconds: float):
         while not self.answers.empty():
@@ -651,6 +657,7 @@ class App:
             self.panel.close()
             self.waiting = kind
             if kind == "confirm":
+                self.permit_question = question
                 self._draw_permit(question, time.perf_counter() + seconds)
                 self.text.pack_forget()
                 self.permit.pack(fill="both", expand=True)
@@ -676,7 +683,7 @@ class App:
                 self._show_status()
             self.ui.put(hide)
 
-    def _decide(self, allowed: bool) -> None:
+    def _decide(self, allowed: bool | str) -> None:
         if self.waiting == "confirm":
             self.waiting = ""
             self.answers.put(allowed)

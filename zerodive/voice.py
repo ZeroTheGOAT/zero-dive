@@ -39,6 +39,40 @@ def plain(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w' ]+", " ", text.replace("\u2019", "'"))).strip().lower()
 
 
+_FILL = set("please uh um well just now it that this thanks thank you so oh the a zerodive".split())
+_SURE = {"yes", "yeah", "yep", "yup", "sure", "ok", "okay", "allow", "confirm"}
+_AGAINST = {"no", "nope", "nah", "don't", "dont", "not", "never", "stop", "cancel", "without", "instead", "but", "wait", "skip", "leave", "rather"}
+_GO_ON = {"continue", "keep", "carry", "skip", "next"}
+
+
+def permission(text: str, question: str, over: bool = False) -> bool | str | None:
+    """What the user means when ZeroDive asked "may I?": True, False, their words when they want something else, or None for a stray word.
+    Only a clear yes is a yes. `over`: heard while ZeroDive was talking, so it may be ZeroDive's own voice."""
+    words = plain(text)
+    if words in NO:
+        return False
+    core = [x for x in words.split() if x not in _FILL]
+    firm = not over or words.split()[:1] in (["yes"], ["yeah"], ["yep"])
+    if words in YES:
+        return True if firm else None
+    if core and set(core) <= {"no", "nope", "nah", "don't", "dont", "not", "do"} and set(core) != {"do"}:
+        return False
+    against = any(x in _AGAINST for x in core)
+    first = question.strip().split("\n")[0]
+    label = set(plain(" ".join(re.findall(r'"(.*)"', first))).split())
+    known = label | {"do", "go", "ahead", "press", "click"}
+    if core and not against and firm:
+        if core[0] in _SURE and set(core[1:]) <= known | _SURE:
+            return True                  # "yes, reset it"
+        if not over and set(core) <= known and set(core) & label:
+            return True                  # "click reset"
+    if len(words.split()) < 2 and words not in _GO_ON:
+        return None
+    if over and not against and core[:1] and core[0] not in _GO_ON:
+        return None
+    return text.strip() if core else None
+
+
 def unfinished(text: str) -> bool:
     return bool(UNFINISHED.search(plain(text))) or text.endswith(("...", "\u2026", ",", "-"))
 

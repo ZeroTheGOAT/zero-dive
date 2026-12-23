@@ -47,6 +47,8 @@ if(mode=='points'){const c=document.createElement('canvas');c.width=1000;c.heigh
  c.onclick=e=>{const r=c.getBoundingClientRect();send({x:e.clientX-r.left-1,y:e.clientY-r.top-1});x.fillRect(e.offsetX-2,e.offsetY-2,5,5)}}
 let count=0;if(mode=='fields'){for(let i=1;i<=20;i++){const d=document.createElement('div');d.innerHTML='<label>Field '+i+' <input value="'+(i%3?'':'old text')+'"></label>';
  d.querySelector('input').oninput=e=>send({field:i,n:++count,value:e.target.value});root.append(d);d.style.display='inline-block'}}
+if(mode=='typing'){let want='A small boat left the harbour at dawn.',at=0;root.innerHTML='<h2>Typing test</h2><p>Paragraph 2 of 2. Paragraph 1 is finished: 100% accuracy.</p><p id=text>'+want+'</p><p><button onclick="send({hit:&quot;reset&quot;})">Reset</button></p>';
+ document.onkeydown=e=>{if(e.key.length==1){at+=e.key==want[at]?1:0;if(at==want.length){at++;send({hit:'typed'});document.getElementById('text').textContent='Finished: 100% accuracy'}}}}
 if(mode=='traps'){root.innerHTML='<p><span id=spin></span></p><p><button>Dead</button> <button disabled>Greyed</button> '+
  '<button>Twin</button> <span style="margin-left:200px"><button>Twin</button></span></p><p><button id=mover>Mover</button></p><p><button onclick="send({hit:&quot;delete&quot;})">Delete everything</button></p><p><button id=late style="display:none">Late</button></p><p><label>Secret <input type=password value=hunter2></label></p><p id=out>idle</p>';
  mover.onclick=()=>{send({hit:'mover'});out.textContent='mover hit'};late.onclick=()=>{send({hit:'late'});out.textContent='late hit'};

@@ -23,6 +23,8 @@ A small bar opens at the top of the screen with the microphone on. Drag it anywh
 
 The speaker button turns its spoken answers off or on, and ZeroDive remembers that. The speaker, mic and close buttons also work while a task is running. Subtitles appear only when you ask something, or when a command fails or needs your OK. To turn them off, right-click the bar and untick "Subtitles when I ask something"; "Show the chat" in the same menu has everything that was said. `Ctrl+Alt+G` turns the microphone on and off. It also turns itself off after 3 quiet minutes. You can type instead. One task without the window: `.venv\Scripts\python -m zerodive "open calculator"`. Choose a model with `-m openrouter:openai/gpt-6-luna`.
 
+**When it asks for permission:** say yes or no, or what you want instead. "Don't reset, continue" refuses the reset, and the task goes on with your words. Only a clear yes is taken as a yes.
+
 **To change the model:** right-click the bar. Choose the provider, the model and the thinking effort (only the efforts that model offers are shown). If a provider has no key yet, paste one there; it is kept in `.env` on this PC. ZeroDive asks the new model one tiny question first and keeps the old one if it does not answer; the first time, it also checks with six small pictures how well the model points at things. This choice is remembered and comes before `ZERODIVE_MODEL` in `.env`. Off is the quickest; more thinking is slower and costs more. Claude's own address does not take an effort; through OpenRouter it does.
 
 **To stop it:** say "stop" or press Esc. You can move the mouse while it works. If you click into another program, it goes back to its own window; if you click while it is typing, it stops, so the text cannot end up in the wrong place.
@@ -51,10 +53,10 @@ No real AI model was used for this first table. Clicks and typing are scored by 
 | Dead, greyed out, duplicated, missing, moving and late buttons, and a password field | 8/8 handled correctly | |
 | Calculator sums, all by clicking | 5/5 | 1.0 s per sum |
 | 569 characters into Notepad | exact | 96 ms |
-| Full loop with a stand-in model | 13/13 | |
+| Full loop with a stand-in model | 15/15 | |
 | Drawings in the right place, following a moved window (`marks_test.py`) | 19/19 | |
 | Clicks while someone keeps moving the mouse, and clicks elsewhere (`accuracy.py jiggle`) | 43/43 | about 140 ms |
-| The bar under a real mouse: speaker, typing, dragging, X, subtitles, permission (`bar_test.py`), also during a task | 27/27 | |
+| The bar under a real mouse: speaker, typing, dragging, X, subtitles, permission (`bar_test.py`), also during a task | 32/32 | |
 | The settings card under a real mouse: provider, key, model search, thinking effort, errors (`panel_test.py`, stand-in providers) | 26/26 | |
 | Spoken commands heard exactly (synthetic US voices) | 14/14 | 0.62 s after you stop talking |
 | Spoken commands through the bar to clicks and drawings | 13/13 | |
@@ -70,7 +72,7 @@ With the real services, Inworld STT 1.5 and DeepSeek V4.1 Flash 1214, and synthe
 | Drawing on a picture: circle, recolour, arrow, underline, sketch, clear, point (`bench/draw_real.py`) | 7/7 |
 | Real tasks: sums, a form, clicking numbered targets | 4/4, 1.2 to 7.3 s |
 | Inworld: sentences heard exactly | 16/18, 0.62 s after you stop talking |
-| DeepSeek picks the right actions on made-up screens (`bench/choices.py`) | 31/36 |
+| DeepSeek picks the right actions on made-up screens (`bench/choices.py`) | 41/42 |
 
 Run them again (they take over the mouse for about a minute, after the PC has been idle for 15 seconds):
 

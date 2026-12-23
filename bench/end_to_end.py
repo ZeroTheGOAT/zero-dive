@@ -67,10 +67,11 @@ def main() -> int:
     models.CONFIG.update(ZERODIVE_BASE_URL=f"http://127.0.0.1:{server.server_port}", ZERODIVE_MODEL="custom:stand-in")
     bench = Bench()
     questions: list[str] = []
+    instead: list = [False]          # how the user answers "may I?"
 
     def confirm(text):
         questions.append(text)
-        return False
+        return instead[0]
 
     agent = Agent(models.Model(), bench.eyes, bench.hands, confirm=confirm, ask=lambda q: "blue", show=lambda *_: None)
     start, results = win32.cursor(), []
@@ -142,6 +143,18 @@ def main() -> int:
             before = len(events)
             case("asks before a risky button, takes no for an answer", "delete it", ['click "Delete everything"\ndone "deleted"\n'],
                  lambda o: o.status == "denied" and len(questions) == 1 and not any(e.get("hit") == "delete" for e in events[before:]))
+            bench.page("typing")
+            instead[0], before = "Don't reset, continue.", len(events)
+            hit = lambda what: any(e.get("hit") == what for e in events[before:])
+            case("asked for permission, told what to do instead", "go ahead", [
+                'click "Reset"\ntype "nothing"\ndone "ok"\n', 'type "A small boat left the harbour at dawn."\nexpect "Finished"\ndone "Finished."\n'],
+                lambda o: o.status == "done" and hit("typed") and not hit("reset") and len(questions) == 1
+                and "reset, continue." in str(Fake.seen[1]["messages"][1]["content"]))
+            case("does not ask twice for what was refused", "go ahead", [
+                'click "Reset"\n', 'click "Reset"\n', 'done "I left it as it is."\n'],
+                lambda o: o.status == "done" and not hit("reset") and len(questions) == 1)
+            instead[0] = False
+            bench.page("traps")
             timer = threading.Timer(1.2, lambda: [win32.user32.keybd_event(0x1B, 0, flag, 0) for flag in (0, 2)])
             timer.start()
             case("Esc stops it at once", "wait", ['wait 9000\ndone "x"\n'], lambda o: o.status == "stopped" and o.seconds < 2.5)

@@ -62,6 +62,8 @@ done "Closed."
 what is this page about?
 done "It's a recipe for lemon cake."
 - Start from what is on the screen now. Never clear, reset, reload or retype anything unless the task needs it.
+- "Go ahead", "continue", "go on", "next" and "keep going" mean: carry on with what is on the screen now, such as the new text of a typing test. Never reset, restart or go back for that. Only "again", "retry" or "reset" mean starting over.
+- A typing test or game listens to the keys themselves: use type "text" without a target, exactly the text shown, with no Enter. The address bar is only for web addresses.
 - "Press it" means exactly one click on the thing the chat is about, then done. Nothing before it.
 - A #number is only a place in the list below. It has nothing to do with numbers in the task or in names: for "item 17" write click "Item 17".
 - After something opens or the page changes, use names.
@@ -260,6 +262,7 @@ class Agent:
         if not self.drawing:             # "make it red" and "now underline that" need what is already there
             self.runner.clear_marks()
         self.runner.task, self.during = task, during
+        self.runner.refused.clear()
         try:
             games = win32.running_games()
             if games:
@@ -365,7 +368,7 @@ class Agent:
                     if action.verb == "look":
                         want_image = True
                         if image or not self.model.vision:
-                            note, failed = "there is no better view than this one; act on it, or ask the user", True
+                            note, failed = 'look brings nothing new: what you see is the screen right now. If it shows that the task is finished, write done "short answer". If not, act on it, or ask the user', True
                         break
                     if action.verb == "say":
                         self.show("  " + action.text)
@@ -378,7 +381,19 @@ class Agent:
                         acted = True
                         break
                     acted = True
-                    result = self._do(action)
+                    try:
+                        result = self._do(action)
+                    except Denied as e:
+                        if not e.words:
+                            raise
+                        # The user did not say yes, but what they want instead. Go on with that.
+                        self.hands.arm()
+                        self._write(refused=action.raw, words=e.words)
+                        self.out.history.append(f'{action.raw}  -> not done: the user was asked for permission and said "{e.words}"')
+                        task += (f'\n(You wanted to do this: {action.raw}. The user did not allow it and said: "{e.words}". It was not done. '
+                                 "Follow these newest words, from what is on the screen now, and do not try that action again.)")
+                        self.runner.task = f"{self.runner.task} {e.words}"
+                        break
                     if action.verb in ACTING:
                         proven = False
                     if action.verb == "expect" and result.status == "ok":

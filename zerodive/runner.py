@@ -172,6 +172,7 @@ class Runner:
         self.locate = None               # asks the model where something is in the picture of the window
         self.task = ""                   # what the user asked, to catch mix-ups
         self.closed = (0, "")            # the window that was just closed: handle, title
+        self.refused: set[str] = set()   # what the user said no to during this task
         self.marks: list[Mark] = []
         self._marked_at = 0.0
         self._drawn = 0                  # how many drawings so far; each gets a number of its own
@@ -416,11 +417,18 @@ class Runner:
 
     # --- safety ---------------------------------------------------------------------------
     def _ask(self, question: str, refused: str) -> None:
+        if refused in self.refused:
+            raise Miss("the user has already said no to this. Do what they said instead, without it")
         front = win32.foreground()
         self.hands.disarm()  # the user clicks to answer
         allowed = self.confirm(question + "\n\nAllow it?")
-        if not allowed:
-            raise Denied(refused)
+        if allowed is not True:          # words are never a yes
+            words = allowed if isinstance(allowed, str) else ""
+            if words:
+                self.refused.add(refused)
+                if front:
+                    win32.activate(front)
+            raise Denied(refused, words)
         if front:
             win32.activate(front)
         self.hands.arm()
@@ -656,7 +664,9 @@ class Runner:
         app = before.window.exe.lower() if before.window else ""
         body = a.text.rstrip("\n")
         want, got, f = _flat(body), "", None
-        unseen = not (before.focused and before.focused.role in TEXT_FIELDS)
+        # A web page says its own address where a text field says its text.
+        page = lambda c: c.role == "document" and bool(re.match(r"[a-z][a-z-]*:", c.value or "", re.I))
+        unseen = not (before.focused and before.focused.role in TEXT_FIELDS and not page(before.focused))
         for attempt in range(2):
             if not body:
                 break
@@ -670,7 +680,7 @@ class Runner:
             while time.perf_counter() < end:
                 self.hands.sleep(0.03)
                 f = self.eyes.scene().focused
-                got = f.value if f else ""
+                got = f.value if f and not page(f) else ""
                 if want and want in _flat(got):
                     break
             if not got or want in _flat(got) or app in self.slow_apps:
@@ -944,4 +954,8 @@ class Runner:
 
 
 class Denied(Exception):
-    """The user said no. The task ends here rather than looking for a way around it."""
+    """The user said no. The task ends here rather than looking for a way around it, unless they said what to do instead."""
+
+    def __init__(self, refused: str, words: str = ""):
+        super().__init__(refused)
+        self.words = words

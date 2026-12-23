@@ -198,6 +198,11 @@ def main() -> int:
             check("Allow allows", permission(lambda: press("button1")) == [True])
             check("Don't allow refuses", permission(lambda: press("button0")) == [False])
             check("a spoken no refuses", permission(lambda: app.ui.put(lambda: submit("No.", spoken=True))) == [False])
+            say = lambda text, over=False: lambda: app.ui.put(lambda: submit(text, spoken=True, over=over))
+            check("a spoken yes allows", permission(say("Yes, send it.")) == [True])
+            check("other words are passed on, not lost", permission(say("Don't send, continue.")) == ["Don't send, continue."])
+            check("also when said over the question", permission(say("Don't send, continue.", True)) == ["Don't send, continue."])
+            check("a stray word changes nothing", permission(lambda: (say("Scrawny.")(), time.sleep(0.4), check("and is shown", "Scrawny" in app.permit_heard), press("button0"))) == [False])
             check("the question goes away", not app.card_high and not app.waiting)
             busy_checks()
             time.sleep(1.5)              # the X ends the main loop before this is over
@@ -214,7 +219,7 @@ def main() -> int:
     check("the X closes ZeroDive", not forced and app.closing)
     user.SetCursorPos(*start)
     print(f"TOTAL {sum(checks)}/{len(checks)}")
-    return 0 if len(checks) == 27 and all(checks) else 1
+    return 0 if len(checks) == 32 and all(checks) else 1
 
 
 if __name__ == "__main__":
