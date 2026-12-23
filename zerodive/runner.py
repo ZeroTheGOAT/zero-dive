@@ -1,0 +1,933 @@
+"""Runs one action, then looks for proof that it worked. "I sent the click" is never reported as success."""
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import threading
+import time
+from dataclasses import dataclass
+
+from . import win32
+from .eyes import ACTIONABLE, Control, Eyes, Scene, changed_fraction
+from .hands import Hands, InputBlocked
+from .overlay import Drawing, Overlay, edge_point
+from .script import Action, Target
+
+
+@dataclass
+class Result:
+    status: str   # ok: proven | weak: something moved, unproven | fail: did not work | denied: user said no
+    note: str = ""
+    ms: float = 0.0
+
+    @property
+    def go_on(self) -> bool:
+        return self.status in ("ok", "weak")
+
+
+class Miss(Exception):
+    """The target could not be used."""
+
+
+@dataclass
+class View:
+    """How the image the model saw maps onto the screen."""
+    rect: win32.Rect
+    size: tuple[int, int]
+    scale: str = "1000"  # "1000": 0-1000 across the image | "px": image pixels | "1": 0-1
+    swap: bool = False   # True when the model writes y first
+
+    def to_screen(self, x: float, y: float) -> tuple[int, int]:
+        if self.swap:
+            x, y = y, x
+        span = {"1000": (1000, 1000), "1": (1, 1), "px": self.size}[self.scale]
+        l, t, r, b = self.rect
+        sx, sy = l + x / span[0] * (r - l), t + y / span[1] * (b - t)
+        return int(min(max(sx, l), r - 1)), int(min(max(sy, t), b - 1))
+
+
+def norm(s: str) -> str:
+    return re.sub(r"(?<=\d),(?=\d{3})", "", re.sub(r"\s+", " ", s.replace("&", "").replace("…", "").replace("...", "")).strip().casefold())  # 1,639 is 1639
+
+
+def _flat(s: str) -> str:
+    return re.sub(r"\s+", " ", s.replace("\r", "\n")).strip()
+
+
+RISKY = re.compile(
+    r"\b(send|delete|remove|erase|discard|don.?t save|pay|buy|purchase|checkout|place order|order now|submit|publish|post|add to (?:cart|bag|basket)|subscribe|"
+    r"tweet|transfer|uninstall|format|reset|sign out|log ?out|shut ?down|restart|empty recycle bin|unsubscribe|"
+    r"deactivate|confirm|install|accept|agree|share)\b", re.I)
+CONSOLES = {"windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "openconsole.exe"}
+_RUNNABLE = (".exe", ".bat", ".cmd", ".ps1", ".vbs", ".js", ".msi", ".scr", ".com", ".lnk", ".reg", ".hta", ".wsf")
+
+
+CHATS = re.compile(r"whatsapp|telegram|discord|slack|teams|signal|messenger|instagram|gmail|outlook|mail|messages|"
+                   r"linkedin|\bx\b|twitter|reddit|snapchat", re.I)
+REACTIVE = ("button", "link", "menuitem", "checkbox", "radio", "tab", "listitem", "treeitem", "combobox", "header")
+TEXT_FIELDS = ("edit", "document", "combobox", "spinner")
+NOT_TEXT = ("button", "link", "checkbox", "radio", "slider", "tab", "menuitem", "image", "header")
+
+
+class Apps:
+    """Start menu index, loaded in the background so the first "open" is instant."""
+
+    def __init__(self):
+        self._apps: dict[str, str] = {}
+        self.shortcuts: list[str] = []   # on the desktop
+        self._ready = threading.Event()
+        threading.Thread(target=self._load, daemon=True).start()
+
+    def _load(self) -> None:
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command",
+                 "[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ConvertTo-Json -Compress"],
+                capture_output=True, timeout=30, creationflags=0x08000000).stdout
+            data = json.loads(out.decode("utf-8", "replace"))
+            self._apps = {a["Name"]: a["AppID"] for a in (data if isinstance(data, list) else [data])}
+        except Exception:
+            self._apps = {}
+        try:
+            for folder in (win32.desktop_folder(), os.path.expandvars(r"%PUBLIC%\Desktop")):
+                for name in sorted(os.listdir(folder)) if folder and os.path.isdir(folder) else []:
+                    title, kind = os.path.splitext(name)
+                    if kind.lower() in (".lnk", ".url"):
+                        title = re.sub(r" - Shortcut$", "", title)
+                        self.shortcuts.append(title)
+                        self._apps.setdefault(title, os.path.join(folder, name))
+        except OSError:
+            pass
+        finally:
+            self._ready.set()
+
+    def find(self, name: str, wait: float = 15) -> tuple[str, str] | None:
+        self._ready.wait(wait)
+        want = norm(name)
+        if not want:
+            return None
+        ranked = []
+        for title, app_id in self._apps.items():
+            have = norm(title)
+            if have == want:
+                rank = 0
+            elif have.startswith(want + " "):
+                rank = 1
+            elif re.search(rf"\b{re.escape(want)}\b", have):
+                rank = 2
+            else:
+                continue
+            ranked.append((rank, len(have), title, app_id))
+        if not ranked:
+            return None
+        best = min(ranked)
+        return best[2], best[3]
+
+
+class Picture:
+    """The window before an action: coarse all over, full detail around the spot being touched."""
+
+    def __init__(self, screen, rect: win32.Rect, spot: tuple[int, int] | None = None):
+        self.screen, self.rect = screen, rect
+        self.near = (spot[0] - 60, spot[1] - 40, spot[0] + 60, spot[1] + 40) if spot else None
+        self.wide, self.close = self._take()
+
+    def _take(self):
+        wide = self.screen.thumb(self.rect)
+        return wide, self.screen.crop(self.near)[0].astype("int16") if self.near else None
+
+    def changed(self) -> bool:
+        wide, close = self._take()
+        if close is not None and changed_fraction(self.close, close) * close.shape[0] * close.shape[1] >= 12:
+            return True
+        return changed_fraction(self.wide, wide) > 0.0004
+
+
+@dataclass
+class Mark:
+    """Something drawn for the user. It follows its control or window, and hides while that is out of sight."""
+    text: str
+    hwnd: int
+    control: Control | None
+    rect: win32.Rect | None              # where it is now; None while it is hidden
+    home: tuple[int, int]                # the corner of the window when it was drawn, for drawings that are not on a control
+    shape: str = "circle"
+    colour: str = "orange"
+    size: float = 1.0
+    points: tuple = ()
+    first: win32.Rect | None = None      # where it was drawn
+    id: int = 0
+
+
+class Runner:
+    REACT = 0.7      # how long an app gets to show a reaction
+    FIND = 4.0       # how long to wait for a control to appear
+
+    MARK_SECONDS = 120
+
+    def __init__(self, eyes: Eyes, hands: Hands, confirm=None, log=None, overlay: Overlay | None = None):
+        self.overlay = overlay
+        self.locate = None               # asks the model where something is in the picture of the window
+        self.task = ""                   # what the user asked, to catch mix-ups
+        self.marks: list[Mark] = []
+        self._marked_at = 0.0
+        self._drawn = 0                  # how many drawings so far; each gets a number of its own
+        self.eyes, self.hands = eyes, hands
+        self.confirm = confirm or (lambda text: win32.ask_user(text))
+        self.log = log or (lambda *_: None)
+        self.apps = Apps()
+        self.seen: Scene | None = None   # what the model was shown when it wrote its lines
+        self.view: View | None = None
+        self._last_click: tuple | None = None
+        self.slow_apps: set[str] = set()
+        self._awake: set[int] = set()    # browser windows that already build their control tree
+        self.browser: list[str] = []     # program and options that open a web link
+        self._command_ok = False         # the user just approved the command that Enter would run
+        self._front_pid = 0              # whose window was in front after the last action
+
+    # --- entry ----------------------------------------------------------------------------
+    def run(self, action: Action) -> Result:
+        start = time.perf_counter()
+        try:
+            self.hands.check()
+            self.hands.regain()
+            result = getattr(self, "do_" + action.verb)(action)
+        except Miss as e:
+            result = Result("fail", str(e))
+        except InputBlocked as e:
+            result = Result("fail", str(e))
+        self._front_pid = win32.pid_of(win32.foreground()) if win32.foreground() else 0
+        result.ms = (time.perf_counter() - start) * 1000
+        return result
+
+    def look(self) -> Scene:
+        """Fresh scene for the model. Chromium builds its control tree on first request, so give it a moment."""
+        self.hands.regain()
+        scene = self.eyes.scene(1.0)
+        end = time.perf_counter() + 1.2
+        while (scene.window and scene.window.hwnd not in self._awake
+               and scene.window.cls.startswith(("Chrome_WidgetWin", "Mozilla"))
+               and sum(c.role in ACTIONABLE for c in scene.controls) < 12 and time.perf_counter() < end):
+            self.hands.sleep(0.12)
+            newer = self.eyes.scene(1.0)
+            if len(newer.controls) == len(scene.controls) and len(newer.controls) > 25:
+                break
+            scene = newer
+        if scene.window:
+            self._awake.add(scene.window.hwnd)
+        self.seen = scene
+        self._front_pid = scene.window.pid if scene.window else 0
+        return scene
+
+    # --- finding things -------------------------------------------------------------------
+    def _match_name(self, scene: Scene, target: Target) -> list[Control]:
+        want = norm(target.name or "")
+        if not want:
+            return []
+        pool = [c for c in scene.controls if not target.role or c.role == target.role
+                or (target.role == "edit" and c.role in ("document", "combobox"))]
+        tiers: list[list[Control]] = [[], [], [], []]
+        for c in pool:
+            have, act = norm(c.name), c.role in ACTIONABLE
+            if have == want or (c.auto_id and c.auto_id.casefold() == want):
+                tiers[0 if act else 1].append(c)
+            elif have and re.search(rf"(?<!\w){re.escape(want)}(?!\w)", have):
+                tiers[2 if act else 3].append(c)
+        for tier in tiers:
+            if tier:
+                return self._collapse(tier)
+        return []
+
+    @staticmethod
+    def _collapse(found: list[Control]) -> list[Control]:
+        """A button and the wrapper or label drawn on top of it are one thing: keep the innermost."""
+        keep: list[Control] = []
+        for c in sorted(found, key=lambda c: (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1])):
+            if not any(k.rect[0] >= c.rect[0] - 2 and k.rect[1] >= c.rect[1] - 2 and
+                       k.rect[2] <= c.rect[2] + 2 and k.rect[3] <= c.rect[3] + 2 for k in keep):
+                keep.append(c)
+        return keep
+
+    def _relocate(self, scene: Scene, cid: int) -> Control | None:
+        """Where is the control the model saw as #cid right now?"""
+        old = self.seen.by_id(cid) if self.seen else None
+        if old is None:
+            raise Miss(f"there is no #{cid} on the list")
+        return self._same_control(scene, old)
+
+    @staticmethod
+    def _same_control(scene: Scene, old: Control) -> Control | None:
+        if old.key:
+            for c in scene.controls:
+                if c.key == old.key and c.role == old.role and (c.name == old.name or not old.name
+                                                                or (c.auto_id and c.auto_id == old.auto_id)):
+                    return c
+        same = [c for c in scene.controls if (c.role, c.name, c.auto_id) == (old.role, old.name, old.auto_id)]
+        if len(same) == 1 and (old.name or old.auto_id):
+            return same[0]
+        return None
+
+    def find(self, target: Target, timeout: float | None = None) -> tuple[Control, Scene]:
+        """Wait until the target exists, is enabled and has stopped moving."""
+        end = time.perf_counter() + (self.FIND if timeout is None else timeout)
+        previous, problem, first = None, "", True
+        still_since, screen = time.perf_counter(), None
+        while True:
+            scene = self.eyes.scene()
+            if scene.signature() != screen:
+                still_since, screen = time.perf_counter(), scene.signature()
+            control = None
+            if target.id is not None:
+                control = self._relocate(scene, target.id)
+                problem = f"#{target.id} is no longer on screen"
+                meant = self._mixed_up(scene, target.id, control) if control else None
+                if meant:
+                    raise Miss(f'#{target.id} on the list is {control.role} "{control.name[:40]}", but the task says {target.id}, '
+                               f'which fits "{meant.name[:40]}". Use the name')
+            else:
+                found = self._match_name(scene, target)
+                if len(found) == 1:
+                    control = found[0]
+                elif len(found) > 1:
+                    problem = f"{len(found)} controls match {target}: " + "; ".join(
+                        f"{c.role} \"{c.name[:40]}\" at {c.center[0]},{c.center[1]}" for c in found[:5]) + \
+                        ". Use a #number from a fresh list"
+                    if time.perf_counter() > end - self.FIND + 0.8:
+                        raise Miss(problem)
+                else:
+                    problem = f"nothing named {target} on screen" + self._similar(scene, target)
+            if control and not control.enabled:
+                problem, control = f"{target} is greyed out", None
+            if control:
+                if first or (previous and previous.rect == control.rect):
+                    return control, scene
+                previous = control
+            first = False
+            # A screen that has not changed for 2 s is not going to grow the control; ask the model sooner.
+            if time.perf_counter() > min(end, still_since + 2.0 if scene.readable else end):
+                raise Miss(problem if scene.readable else "the app is not answering")
+            self.hands.sleep(0.04)
+
+    def _mixed_up(self, scene: Scene, number: int, control: Control) -> Control | None:
+        """The model wrote #17 for the task's "item 17", but place 17 on the list is something else."""
+        def has(text: str) -> bool:
+            return number in [int(x) for x in re.findall(r"\d{1,6}", text or "")]
+        if not has(self.task) or has(control.name):
+            return None
+        meant = [c for c in scene.controls if c.role in ACTIONABLE and has(c.name)]
+        return meant[0] if len(meant) == 1 else None
+
+    @staticmethod
+    def _similar(scene: Scene, target: Target) -> str:
+        words = set(re.findall(r"\w{3,}", norm(target.name or "")))
+        close = [c.name[:40] for c in scene.controls
+                 if c.role in ACTIONABLE and words & set(re.findall(r"\w{3,}", norm(c.name)))]
+        return f' (similar: {", ".join(repr(x) for x in dict.fromkeys(close[:5]))})' if close else ""
+
+    def _place(self, target: Target) -> tuple[int, int, Control | None, Scene]:
+        """Exact screen point for a target."""
+        if target.role == "seen":
+            l, t, r, b = self._seen(target.name)
+            return (l + r) // 2, (t + b) // 2, None, self.eyes.scene()
+        if target.point:
+            if not self.view:
+                raise Miss("no screenshot was shown, so x,y means nothing; use look first")
+            x, y = self.view.to_screen(*target.point)
+            scene = self.eyes.scene()
+            under = [c for c in scene.controls if c.role in ACTIONABLE and c.role != "document"
+                     and c.rect[0] <= x < c.rect[2] and c.rect[1] <= y < c.rect[3]]
+            small = min(under, key=lambda c: (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]), default=None)
+            if small and small.rect[2] - small.rect[0] < 400 and small.rect[3] - small.rect[1] < 120:
+                x, y = small.center  # snap to the real control
+                return x, y, small, scene
+            return x, y, None, scene
+        control, scene = self.find(target)
+        x, y = self._clickable(control, scene)
+        return x, y, control, scene
+
+    def _clickable(self, c: Control, scene: Scene) -> tuple[int, int]:
+        """A point on the control that no other window covers."""
+        ours = {scene.window.hwnd, c.hwnd} if scene.window else {c.hwnd}
+        l, t, r, b = c.rect
+        cx, cy = c.center
+        for x, y in ((cx, cy), (l + (r - l) // 4, cy), (r - (r - l) // 4, cy), (cx, t + (b - t) // 4), (cx, b - (b - t) // 4)):
+            root = win32.root_at(x, y)
+            if root in ours or (root and win32.pid_of(root) == win32.pid_of(c.hwnd)):
+                return x, y
+        raise Miss(f'"{c.name}" is covered by the window "{win32.title(win32.root_at(cx, cy))}"')
+
+    def _ready(self) -> None:
+        """The window we work in must be in front and able to receive input."""
+        front = win32.foreground()
+        if self._front_pid and front and win32.pid_of(front) != self._front_pid:
+            raise Miss(f'another window came to the front: "{win32.title(front)[:60]}"')
+        if front and win32.blocks_input(front):
+            raise Miss(f'"{win32.title(front)}" runs as administrator, so Windows blocks our input. '
+                       "The user has to handle it")
+
+    # --- proof ----------------------------------------------------------------------------
+    def _react(self, before: Scene, picture: Picture, act, timeout: float | None = None) -> Result:
+        act()
+        start = time.perf_counter()
+        old = before.signature()
+        while True:
+            self.hands.sleep(0.015)
+            self.hands.regain()          # a click by the user must not pass for our own success
+            scene = self.eyes.scene()
+            if scene.readable and scene.signature() != old:
+                return Result("ok", self._difference(before, scene))
+            waited = time.perf_counter() - start
+            # The controls normally change within 0.3 s. Past that, a changed picture is all we will get.
+            if waited > (timeout or self.REACT) or (waited > 0.3 and picture.changed()):
+                break
+        if win32.foreground() != (before.window.hwnd if before.window else 0):
+            return Result("ok", f'now in front: "{win32.title(win32.foreground())}"')
+        f, was = scene.focused, before.focused
+        if f and (not was or f.key != was.key):
+            if f.role in TEXT_FIELDS:
+                return Result("ok", f'the cursor is in {f.role} "{f.name[:50]}"')
+            return Result("weak", f'{f.role} "{f.name[:50]}" took focus, but nothing else changed')
+        if picture.changed():
+            return Result("weak", "the picture changed, but no control reported a change")
+        return Result("fail", "nothing on screen changed")
+
+    @staticmethod
+    def _difference(a: Scene, b: Scene) -> str:
+        if a.window and b.window and a.window.hwnd != b.window.hwnd:
+            return f'now in front: "{b.window.title}"'
+        if a.window and b.window and a.window.title != b.window.title:
+            return f'window title is now "{b.window.title[:80]}"'
+        old = {(c.role, c.name, c.value, c.state) for c in a.controls}
+        new = [c for c in b.controls if (c.role, c.name, c.value, c.state) not in old and (c.name or c.value)]
+        if new:
+            return "now shows " + ", ".join(
+                f'{c.role} "{(c.name or c.value)[:50]}"' + (f" ({c.state})" if c.state else "") for c in new[:3])
+        return "the controls changed"
+
+    def _picture(self, scene: Scene, spot: tuple[int, int] | None = None) -> Picture:
+        return Picture(self.eyes.screen, scene.window.rect if scene.window else (0, 0, 10 ** 5, 10 ** 5), spot)
+
+    # --- safety ---------------------------------------------------------------------------
+    def _ask(self, question: str, refused: str) -> None:
+        front = win32.foreground()
+        self.hands.disarm()  # the user clicks to answer
+        allowed = self.confirm(question + "\n\nAllow it?")
+        if not allowed:
+            raise Denied(refused)
+        if front:
+            win32.activate(front)
+        self.hands.arm()
+
+    def _guard(self, what: str, label: str) -> None:
+        if RISKY.search(label):
+            window = win32.title(win32.foreground())
+            self._ask(f'ZeroDive wants to {what} "{label[:80]}"\nin "{window[:80]}"',
+                      f'the user refused: {what} "{label[:60]}"')
+
+    def _guard_enter(self, scene: Scene) -> None:
+        """Enter can press a button, run a command or send a message, so it gets the same care as a click."""
+        f, win = scene.focused, scene.window
+        approved, self._command_ok = self._command_ok, False
+        if not win:
+            return
+        if f and f.role in ("button", "link", "menuitem"):
+            self._guard("press", f.name)
+        elif self._is_command_line(scene):
+            if not approved:
+                self._ask(f'ZeroDive wants to press Enter\nin "{win.title[:80]}"\nThis can run a command.', "the user refused Enter")
+        elif CHATS.search(win.title + " " + win.exe) and (not f or f.role in TEXT_FIELDS) and not (
+                f and re.search(r"search|find|address|url", f.name, re.I)):
+            self._ask(f'ZeroDive wants to press Enter\nin "{win.title[:80]}"\nThis may send:\n{(f.value if f else "")[:300]}',
+                      "the user refused to send this")
+
+    @staticmethod
+    def _is_command_line(scene: Scene) -> bool:
+        f, win = scene.focused, scene.window
+        exe = win.exe.lower() if win else ""
+        return exe in CONSOLES or (exe == "explorer.exe" and bool(f) and f.role in ("edit", "combobox")
+                                   and (win.cls == "#32770" or "address" in f.name.lower()))
+
+    # --- actions --------------------------------------------------------------------------
+    def _click(self, action: Action, button: str = "left", count: int = 1) -> Result:
+        self._ready()
+        x, y, control, scene = self._place(action.target)
+        label = control.name if control else ""
+        if button == "left":
+            self._guard("click", label)
+        spot = (x, y, button, scene.signature())
+        if spot == self._last_click:
+            return Result("fail", "already clicked this and nothing changed since; try something else")
+        self._flash(control, x, y)
+        self.hands.move(x, y)
+        self.hands.sleep(0.03)  # let the hover highlight settle so it does not count as proof
+        picture = self._picture(scene, (x, y))
+        result = self._react(scene, picture, lambda: self.hands.click(x, y, button, count))
+        if result.status == "fail" and control and control.role in TEXT_FIELDS and control.focused:
+            result = Result("ok", "it already had focus")
+        self._last_click = spot if result.status == "fail" else None
+        self.marks = [m for m in self.marks if not (m.control and m.rect and m.rect[0] - 8 <= x < m.rect[2] + 8 and m.rect[1] - 8 <= y < m.rect[3] + 8)]
+        if result.status == "fail" and control and control.role not in REACTIVE:
+            # Clicking a game board or a typing area often only gives it the cursor.
+            return Result("weak", "clicked; nothing visible changed, but it may have the cursor now")
+        return result
+
+    # --- showing the user -----------------------------------------------------------------
+    def do_mark(self, a: Action) -> Result:
+        """Point at something without touching it."""
+        return self.do_draw(a)
+
+    def do_draw(self, a: Action) -> Result:
+        """Draw on top of the screen. Nothing underneath is touched."""
+        if not self.overlay:
+            return Result("fail", "drawing on the screen is turned off")
+        control, rect, points = None, None, ()
+        if a.shape == "path":
+            points, scene = tuple(self._spot(p) for p in a.points), self.eyes.scene()
+        elif a.shape in ("arrow", "line"):
+            one, two = self._area(a.target), self._area(a.target2)
+            scene = one[2] or two[2] or self.eyes.scene()
+            middle = lambda r: ((r[0] + r[2]) / 2, (r[1] + r[3]) / 2)
+            points = (edge_point(one[1], middle(two[1])), edge_point(two[1], middle(one[1])))
+        elif a.shape == "text":
+            if a.target:
+                control, rect, scene = self._area(a.target)
+                points, control = (((rect[0] + rect[2]) / 2, (rect[1] + rect[3]) / 2),), None
+            else:
+                scene = self.eyes.scene()
+                l, t, r, b = win32.monitor_rect(*(scene.window.rect[:2] if scene.window else win32.cursor()))
+                points = (((l + r) / 2, t + (b - t) * 0.4),)
+            scene, rect = scene or self.eyes.scene(), None
+        elif a.target2:                  # an area, from one corner to the other
+            one, two = self._area(a.target)[1], self._area(a.target2)[1]
+            rect, scene = (min(one[0], two[0]), min(one[1], two[1]), max(one[2], two[2]), max(one[3], two[3])), self.eyes.scene()
+        elif a.target.point and a.shape == "circle":
+            x, y, control, scene = self._place(a.target)
+            rect = control.rect if control else (x - 26, y - 26, x + 26, y + 26)
+        else:
+            control, rect, scene = self._area(a.target)
+            scene = scene or self.eyes.scene()
+            if not control and rect[2] - rect[0] < 4:
+                rect = (rect[0] - 26, rect[1] - 26, rect[2] + 26, rect[3] + 26)
+        window = scene.window
+        if points and a.shape != "text":
+            xs, ys = [p[0] for p in points], [p[1] for p in points]
+            rect = (round(min(xs)), round(min(ys)), round(max(xs)) + 1, round(max(ys)) + 1)
+        elif a.shape == "text":
+            rect = (round(points[0][0]), round(points[0][1]), round(points[0][0]) + 1, round(points[0][1]) + 1)
+        self._drawn += 1
+        self.marks.append(Mark(a.text, window.hwnd if window else 0, control, rect, win32.frame_rect(window.hwnd)[:2] if window else (0, 0),
+                               a.shape or "circle", a.colour or "orange", a.size, points, rect, self._drawn))
+        self._marked_at = time.perf_counter()
+        for key in (0x01, 0x1B):  # forget clicks and Esc from before the mark
+            win32.user32.GetAsyncKeyState(key)
+        self._draw_marks()
+        if a.verb == "mark":
+            return Result("ok", f'marked {control.role} "{control.name[:50]}"' if control else f"marked the spot {rect[0] + 26},{rect[1] + 26}")
+        return Result("ok", f"drew {a.shape}" + (f' on {control.role} "{control.name[:50]}"' if control else ""))
+
+    def do_erase(self, a: Action) -> Result:
+        self.clear_marks()
+        return Result("ok", "took the drawings off the screen")
+
+    def _seen(self, name: str) -> win32.Rect:
+        """Something that is only visible in a picture. A separate, short question gives a far better position."""
+        found = self.locate(name) if self.locate else None
+        if not found:
+            raise Miss(f'"{name}" cannot be seen in this window')
+        return found
+
+    def _spot(self, point: tuple[float, float]) -> tuple[int, int]:
+        if not self.view:
+            raise Miss("no screenshot was shown, so x,y means nothing; use look first")
+        return self.view.to_screen(*point)
+
+    def _area(self, target: Target) -> tuple[Control | None, win32.Rect, Scene | None]:
+        """What a target covers. A position is just that position, without snapping to a control."""
+        if target.role == "seen":
+            return None, self._seen(target.name), None
+        if target.name and self.locate and not self._match_name(self.eyes.scene(), target):
+            return None, self._seen(target.name), None       # not a control, but it may be part of a picture
+        if target.point:
+            x, y = self._spot(target.point)
+            return None, (x, y, x, y), None
+        control, scene = self.find(target)
+        self._clickable(control, scene)  # do not draw on something that another window covers
+        return control, control.rect, scene
+
+    def drawings(self) -> str:
+        """What the user sees drawn right now, for the model."""
+        return "; ".join(f"{m.colour} {m.shape}" + (f' on "{m.control.name[:40]}"' if m.control else "") + (f' with the words "{m.text[:60]}"' if m.text else "")
+                         for m in self.marks)
+
+    def _draw_marks(self) -> None:
+        if self.overlay:
+            self.overlay.marks([self._drawing(m) for m in self.marks if m.rect])
+
+    @staticmethod
+    def _drawing(m: Mark) -> Drawing:
+        dx, dy = (m.rect[0] - m.first[0], m.rect[1] - m.first[1])
+        return Drawing(m.shape, None if m.points else tuple(m.rect), [(x + dx, y + dy) for x, y in m.points], m.text, m.colour, m.size, m.id)
+
+    def clear_marks(self) -> None:
+        self.marks.clear()
+        self._draw_marks()
+
+    def follow_marks(self) -> bool:
+        """Call a few times a second while marks are up. Reads the marked window on this PC only.
+
+        False once there is nothing left to show: the user clicked it, its window closed, or time ran out.
+        """
+        if not self.marks:
+            return False
+        clicked = win32.user32.GetAsyncKeyState(0x01) & 0x8001
+        x, y = win32.cursor()
+        if time.perf_counter() - self._marked_at > self.MARK_SECONDS or win32.user32.GetAsyncKeyState(0x1B) & 0x8001:
+            self.marks.clear()
+        for m in list(self.marks):
+            if clicked and m.control and m.rect and m.rect[0] - 8 <= x < m.rect[2] + 8 and m.rect[1] - 8 <= y < m.rect[3] + 8:
+                self.marks.remove(m)
+            elif m.hwnd and not win32.user32.IsWindow(m.hwnd):
+                self.marks.remove(m)
+        scenes: dict[int, Scene] = {}
+        front = win32.foreground()
+        front_pid = win32.pid_of(front) if front else 0
+        for m in self.marks:
+            if front_pid not in win32.OWN_PIDS and front_pid != win32.pid_of(m.hwnd) or win32.user32.IsIconic(m.hwnd):
+                m.rect = None  # another app is in front: do not draw over it
+                continue
+            if m.control is None:
+                l, t = win32.frame_rect(m.hwnd)[:2]
+                dx, dy = l - m.home[0], t - m.home[1]
+                m.rect = (m.first[0] + dx, m.first[1] + dy, m.first[2] + dx, m.first[3] + dy)
+                continue
+            scene = scenes.get(m.hwnd) or scenes.setdefault(m.hwnd, self.eyes.scene(hwnd=m.hwnd))
+            if scene.readable:
+                now = self._same_control(scene, m.control)
+                m.rect = now.rect if now else None
+        self._draw_marks()
+        return bool(self.marks)
+
+    def _flash(self, control: Control | None, x: int, y: int) -> None:
+        """A small blue ripple where ZeroDive is about to click, so the user can follow along."""
+        if self.overlay:
+            self.overlay.flash(control.rect if control else (x - 18, y - 18, x + 18, y + 18))
+
+    def do_click(self, a: Action) -> Result:
+        return self._click(a)
+
+    def do_doubleclick(self, a: Action) -> Result:
+        return self._click(a, count=2)
+
+    def do_rightclick(self, a: Action) -> Result:
+        return self._click(a, button="right")
+
+    def do_type(self, a: Action) -> Result:
+        self._ready()
+        self._last_click = None
+        if a.target:
+            x, y, control, scene = self._place(a.target)
+            self._flash(control, x, y)
+            if not (control and control.focused):
+                self.hands.click(x, y)
+                self.hands.sleep(0.05)
+            if control and control.role in ("edit", "combobox", "spinner"):
+                now = self.eyes.scene()
+                field = next((c for c in now.controls if c.key == control.key and c.key), None)
+                if field and field.value:
+                    if not field.focused:
+                        return Result("fail", f'could not put the cursor in "{control.name}"')
+                    self.hands.press("ctrl+a")  # a one-line field gets replaced, like retyping it by hand
+        before = self.eyes.scene()
+        if before.focused and before.focused.role in NOT_TEXT:
+            # Typing now could press that button (a space is a click).
+            return Result("fail", f'nothing typed: the cursor is on {before.focused.role} "{before.focused.name[:40]}", not in a text field')
+        if self._is_command_line(before):
+            self._ask(f'ZeroDive wants to type a command\nin "{before.window.title[:80] if before.window else "?"}"\nIt may run this:\n{a.text[:600]}',
+                      "the user refused typing a command")
+            self._command_ok = True
+        picture = self._picture(before)
+        app = before.window.exe.lower() if before.window else ""
+        body = a.text.rstrip("\n")
+        want, got, f = _flat(body), "", None
+        unseen = not (before.focused and before.focused.role in TEXT_FIELDS)
+        for attempt in range(2):
+            if not body:
+                break
+            if self.hands.insert(body):
+                pass
+            elif not unseen:
+                self.hands.type(body, slow=app in self.slow_apps)
+            else:
+                self.hands.type_keys(body)  # not a text field that we can see
+            end = time.perf_counter() + (0.3 if unseen else 1.0)
+            while time.perf_counter() < end:
+                self.hands.sleep(0.03)
+                f = self.eyes.scene().focused
+                got = f.value if f else ""
+                if want and want in _flat(got):
+                    break
+            if not got or want in _flat(got) or app in self.slow_apps:
+                break
+            self.slow_apps.add(app)  # this app loses fast keystrokes
+            if f.role != "edit":
+                break                # a whole document: do not wipe it to try again
+            self.hands.press("ctrl+a")
+        if body and got and want not in _flat(got):
+            return Result("fail", f'typed, but the field reads "{_flat(got)[-80:]}"')
+        if body != a.text:           # the text is proven, now the Enter at the end
+            before = self.eyes.scene()
+            self._guard_enter(before)
+            picture = self._picture(before)
+            return self._react(before, picture, lambda: self.hands.type(a.text[len(body):]), 1.5)
+        if got:
+            return Result("ok", f'{f.role} "{f.name[:40]}" contains the text')
+        if picture.changed():
+            return Result("weak", "typed, but this app does not let me read the field back")
+        if unseen and not any(c.role in TEXT_FIELDS for c in before.controls):
+            return Result("weak", "keys sent, but this window shows no text field and nothing visible changed; check before typing again")
+        return Result("fail", "typed, but nothing appeared; no text field has the cursor")
+
+    def do_press(self, a: Action) -> Result:
+        self._ready()
+        self._last_click = None
+        before = self.eyes.scene()
+        combo = a.text.lower()
+        f = before.focused
+        if combo.split("+")[-1] in ("enter", "return"):
+            self._guard_enter(before)
+        elif combo == "space" and f and f.role in ("button", "link", "menuitem"):
+            self._guard("press", f.name)
+        if combo in ("alt+f4", "win+l") or (combo in ("delete", "shift+delete") and f and f.role in ("listitem", "treeitem", "cell")):
+            self._ask(f'ZeroDive wants to press {a.text}\nin "{before.window.title[:80] if before.window else "?"}"',
+                      f"the user refused {a.text}")
+        picture = self._picture(before)
+
+        def go():
+            for _ in range(a.amount):
+                self.hands.press(a.text)
+                self.hands.sleep(0.01)
+        result = self._react(before, picture, go)
+        if result.status == "fail":  # Escape, Ctrl+C or End often change nothing; "done" still needs proof
+            return Result("weak", "key sent, nothing visible changed")
+        return result
+
+    def do_scroll(self, a: Action) -> Result:
+        self._ready()
+        self._last_click = None
+        if a.target:
+            x, y, _, scene = self._place(a.target)
+        else:
+            scene = self.eyes.scene()
+            l, t, r, b = scene.window.rect if scene.window else (0, 0, 800, 600)
+            x, y = (l + r) // 2, (t + b) // 2
+        self.hands.move(x, y)
+        self.hands.sleep(0.03)
+        picture = self._picture(scene)
+        n = a.amount
+        dx, dy = {"up": (0, n), "down": (0, -n), "left": (-n, 0), "right": (n, 0)}[a.text]
+        result = self._react(scene, picture, lambda: self.hands.scroll(x, y, dx, dy))
+        if result.status == "weak":
+            return Result("ok", "scrolled")
+        if result.status == "fail":
+            return Result("fail", f"nothing moved; probably at the end, or not scrollable {a.text}")
+        return result
+
+    def do_drag(self, a: Action) -> Result:
+        self._ready()
+        self._last_click = None
+        x1, y1, _, scene = self._place(a.target)
+        x2, y2, _, _ = self._place(a.target2)
+        picture = self._picture(scene)
+        return self._react(scene, picture, lambda: self.hands.drag(x1, y1, x2, y2))
+
+    def do_wait(self, a: Action) -> Result:
+        if not a.text:
+            self.hands.sleep(a.amount / 1000)
+            return Result("ok", f"waited {a.amount} ms")
+        return self._until(lambda s: self._has_text(s, a.text), 15, f'"{a.text}" appeared', f'"{a.text}" did not appear')
+
+    @staticmethod
+    def _has_text(scene: Scene, text: str) -> bool:
+        want = norm(text)
+        return any(want in norm(c.name) or want in norm(c.value) for c in scene.controls) or \
+            bool(scene.window and want in norm(scene.window.title))
+
+    def _until(self, test, timeout: float, good: str, bad: str) -> Result:
+        end = time.perf_counter() + timeout
+        while True:
+            scene = self.eyes.scene()
+            if scene.readable and test(scene):
+                return Result("ok", good)
+            if time.perf_counter() > end:
+                return Result("fail", bad)
+            self.hands.sleep(0.05)
+
+    def holds(self, a: Action, scene: Scene) -> bool:
+        """Is this expectation true of the given scene?"""
+        kind = a.words[0]
+        if kind == "window":
+            return bool(scene.window and norm(a.text) in norm(scene.window.title))
+        if kind == "gone":
+            return not self._has_text(scene, a.text)
+        if kind == "value":
+            if a.target.id is not None:
+                try:
+                    c = self._relocate(scene, a.target.id)
+                except Miss:
+                    c = None
+                found = [c] if c else []
+            else:
+                found = self._match_name(scene, a.target)
+            return any(norm(a.text) in norm(c.value) or norm(a.text) in norm(c.name) or
+                       norm(a.text) in c.state.split() for c in found)
+        return self._has_text(scene, a.text)
+
+    def do_expect(self, a: Action) -> Result:
+        return self._until(lambda s: self.holds(a, s), 3, "confirmed", f"not true: {a.raw}")
+
+    @staticmethod
+    def window(name: str) -> win32.Window | None:
+        """An open window by title, part of its title, or program name. Includes minimized ones."""
+        want = norm(name)
+        found = [x for x in win32.windows(minimized=True) if x.cls != "Progman"]
+        if not want:
+            front = win32.foreground()
+            return next((x for x in found if x.hwnd == front), None) or next((x for x in found if not win32.user32.IsIconic(x.hwnd)), None)
+        whole = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)")
+        for match in (lambda x: norm(x.title) == want, lambda x: norm(x.title).endswith("- " + want),
+                      lambda x: x.exe.lower().removesuffix(".exe") == want.replace(" ", ""), lambda x: whole.search(norm(x.title))):
+            for win in found:
+                if match(win):
+                    return win
+        return None
+
+    @staticmethod
+    def _no_window() -> Result:
+        names = [f'"{x.title[:40]}"' for x in win32.windows(minimized=True) if x.cls != "Progman"]
+        return Result("fail", "no such window. Open windows: " + ", ".join(names[:10]))
+
+    def do_focus(self, a: Action) -> Result:
+        win = self.window(a.text)
+        if not win:
+            return self._no_window()
+        if win32.activate(win.hwnd):
+            return Result("ok", f'"{win.title[:60]}" is in front')
+        return Result("fail", f'Windows would not bring "{win.title[:60]}" to the front')
+
+    def _settle(self, done, seconds: float) -> bool:
+        end = time.perf_counter() + seconds
+        while not done():
+            if time.perf_counter() > end:
+                return False
+            self.hands.sleep(0.03)
+        return True
+
+    def do_minimize(self, a: Action) -> Result:
+        if re.match(r"(all|every)", a.text.strip(), re.I):
+            targets = [x for x in win32.windows() if x.cls != "Progman"]
+        else:
+            win = self.window(a.text)
+            if not win:
+                return self._no_window()
+            targets = [win]
+        for x in targets:
+            win32.user32.ShowWindowAsync(x.hwnd, 6)
+        if not self._settle(lambda: all(win32.user32.IsIconic(x.hwnd) for x in targets), 1.5):
+            left = [x.title[:40] for x in targets if not win32.user32.IsIconic(x.hwnd)]
+            return Result("fail", f"would not minimize: {', '.join(left)}")
+        return Result("ok", "minimized " + ("all windows" if len(targets) != 1 else f'"{targets[0].title[:60]}"'))
+
+    def do_maximize(self, a: Action) -> Result:
+        win = self.window(a.text)
+        if not win:
+            return self._no_window()
+        win32.user32.ShowWindowAsync(win.hwnd, 3)
+        if not self._settle(lambda: win32.user32.IsZoomed(win.hwnd), 1.5):
+            return Result("fail", f'"{win.title[:60]}" would not maximize')
+        win32.activate(win.hwnd)
+        return Result("ok", f'maximized "{win.title[:60]}"')
+
+    def do_close(self, a: Action) -> Result:
+        """The same as the X in the corner, so an app with unsaved work still asks first."""
+        win = self.window(a.text)
+        if not win:
+            return self._no_window()
+        win32.user32.PostMessageW(win.hwnd, 0x0010, 0, 0)
+        gone = lambda: not win32.user32.IsWindow(win.hwnd) or not win32.user32.IsWindowVisible(win.hwnd) or win32._cloaked(win.hwnd)
+        if self._settle(gone, 3):
+            return Result("ok", f'closed "{win.title[:60]}"')
+        win32.activate(win.hwnd)
+        return Result("fail", f'"{win.title[:60]}" is still open; it may be asking something')
+
+    def _open_url(self, url: str) -> Result:
+        self.browser = self.browser or [win32.browser()]
+        if not self.browser[0]:
+            return Result("fail", "no web browser is installed")
+        exe = os.path.basename(self.browser[0]).lower()
+        titles = {x.hwnd: x.title for x in win32.windows()}
+        subprocess.Popen([*self.browser, url])
+        end = time.perf_counter() + 12
+        while time.perf_counter() < end:
+            self.hands.sleep(0.05)
+            for x in win32.windows():
+                if x.exe.lower() == exe and titles.get(x.hwnd) != x.title:
+                    if not win32.activate(x.hwnd, 1.5):
+                        return Result("fail", "the page opened, but Windows kept the browser in the background")
+                    # The title settles on the page's own name once the page has loaded.
+                    title, still = "", time.perf_counter()
+                    while time.perf_counter() < min(end, still + 0.4):
+                        self.hands.sleep(0.05)
+                        now = win32.title(x.hwnd)
+                        if now != title:
+                            title, still = now, time.perf_counter()
+                    return Result("ok", f'browser in front: "{title[:80]}"')
+        return Result("fail", "the browser did not show the page")
+
+    def do_open(self, a: Action) -> Result:
+        what = a.text.strip()
+        before = {x.hwnd for x in win32.windows()}
+        front = win32.foreground()
+        path = os.path.expandvars(os.path.expanduser(what))
+        wanted = ""
+        if re.match(r"^https?://\S+$", what, re.I) or re.match(
+                r"^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|ai|in|co|gov|edu|app|uk|me|tv)(/\S*)?$", what, re.I):
+            return self._open_url(what if "://" in what else "https://" + what)
+        if re.match(r"^ms-settings:\S*$", what, re.I):
+            os.startfile(what)
+        elif re.match(r"^[a-z]:[\\/]|^\\\\", path, re.I):
+            if not os.path.exists(path):
+                return Result("fail", f"{path} does not exist")
+            if path.lower().endswith(_RUNNABLE):
+                self._ask(f"ZeroDive wants to run a program\n{path}", f"the user refused to run {path}")
+            os.startfile(path)
+        else:
+            found = self.apps.find(what)
+            if not found:
+                return Result("fail", f'no installed app is called "{what}"')
+            wanted = norm(found[0])
+            if os.path.isabs(found[1]):
+                os.startfile(found[1])
+            else:
+                subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + found[1]])
+
+        end = time.perf_counter() + 10
+        while time.perf_counter() < end:
+            self.hands.sleep(0.05)
+            now = win32.windows()
+            fresh = [x for x in now if x.hwnd not in before]
+            named = [x for x in now if wanted and wanted in norm(x.title)]
+            pick = next(iter(fresh or named), None)
+            if not pick and win32.foreground() != front and win32.title(win32.foreground()):
+                pick = win32.describe(win32.foreground())
+            if pick:
+                if not win32.activate(pick.hwnd, 1.5):
+                    return Result("fail", f'"{pick.title[:60]}" opened, but Windows kept it in the background')
+                self._until(lambda s: bool(s.controls), 3, "", "")
+                return Result("ok", f'"{win32.title(pick.hwnd)[:60]}" is in front')
+        return Result("fail", f'started "{what}", but no window appeared')
+
+
+class Denied(Exception):
+    """The user said no. The task ends here rather than looking for a way around it."""
