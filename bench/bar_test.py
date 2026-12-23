@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import subprocess
 import sys
 import tempfile
 import threading
@@ -47,6 +48,84 @@ def main() -> int:
         return widget.winfo_rootx() + widget.winfo_width() / 2, widget.winfo_rooty() + widget.winfo_height() / 2
 
     shown = lambda: bool(user.IsWindowVisible(ctypes.c_void_p(app.parts[2])))
+
+    def busy_checks():
+        """The buttons during a task: ZeroDive types into another program, and clicks a button that lies under the bar."""
+        folder = Path(tempfile.mkdtemp(prefix="zerodive-other-"))
+        code = ("import ctypes; ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))\n"
+                "import tkinter as t, pathlib as p; r=t.Tk(); r.title('ZeroDive test other'); "
+                f"r.geometry('{app.wide + 60}x220+{app.x - 30}+{app.y - 34}'); d=p.Path(r'{folder}'); n=[0]\n"
+                "def hit(): n[0]+=1; (d/'hits').write_text(str(n[0]))\n"
+                "t.Button(r, text='Under the bar', command=hit).place(x=0, y=0, relwidth=1, height=100)\n"
+                "e=t.Entry(r); e.place(x=5, y=150, relwidth=.9); e.bind('<KeyRelease>', lambda _: (d/'text').write_text(e.get()))\n"
+                "r.after(200, e.focus_force); r.mainloop()")
+        other = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        read = lambda name: (folder / name).read_text() if (folder / name).exists() else ""
+        try:
+            end = time.perf_counter() + 10
+            while not (box := next((x for x in win32.windows() if x.title == "ZeroDive test other"), None)) and time.perf_counter() < end:
+                time.sleep(0.05)
+            time.sleep(0.5)
+            win32.activate(box.hwnd)
+            app.ui.put(app._stack)
+
+            class Ear:
+                on, level, last_voice, live = True, 0.0, time.perf_counter() + 999, None
+
+                def open(self):
+                    self.on = True
+
+                def close(self):
+                    self.on = False
+            app.ear, hands = Ear(), app.agent.hands
+            under = (app.x + 60, app.y + app.high // 2)
+            stopped = []
+
+            def task(_task, _during=""):
+                hands.arm()
+                try:
+                    hands.type("ab" * 100, slow=True)        # about 4 seconds
+                    for _ in range(3):
+                        hands.regain()
+                        hands.click(*under)
+                        time.sleep(0.3)
+                    app.task_time = time.perf_counter()
+                    hands.sleep(20)
+                except Exception as e:  # noqa: BLE001
+                    stopped.append(str(e))
+                finally:
+                    hands.disarm()
+                return Outcome("stopped", "closed")
+            app.agent.run, app.task_time = task, 0.0
+            before = app.speaker
+            app.ui.put(lambda: submit("Do something long."))
+            time.sleep(0.6)
+            click(*middle(app.button_sound))
+            check("busy: the speaker button works", app.busy and app.speaker != before)
+            click(*middle(app.button_sound))
+            check("busy: and back", app.busy and app.speaker == before)
+            click(*middle(app.button_mic))
+            check("busy: the mic button works", app.busy and not app.ear.on)
+            click(*middle(app.button_mic))
+            check("busy: and back", app.busy and app.ear.on)
+            check("busy: the program in front keeps the keyboard", win32.foreground() == box.hwnd)
+            rest = middle(app.button_sound)
+            move(*rest)                                       # the user waits with the pointer on the bar
+            end = time.perf_counter() + 8
+            while not app.task_time and not stopped and time.perf_counter() < end:
+                time.sleep(0.05)
+            time.sleep(0.2)
+            check("busy: nothing typed was lost", read("text") == "ab" * 100, f"{len(read('text'))} of 200 {stopped}")
+            check("busy: ZeroDive can click what is under the bar", read("hits") == "3", f"{read('hits')} of 3")
+            x, y = win32.cursor()
+            check("busy: the pointer comes back to the bar", abs(x - rest[0]) < 3 and abs(y - rest[1]) < 3, f"{rest} -> {(x, y)}, {stopped}")
+            move(app.x + app.wide / 2, app.y + app.high / 2)
+            check("busy: the X is there", app.busy and shown())
+            t = time.perf_counter()
+            click(app.x + app.wide - round(6 * u), app.y + round(3 * u))
+            check("busy: the X stops the task and closes", app.closing and bool(stopped), f"{time.perf_counter() - t:.1f} s {stopped}")
+        finally:
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(other.pid)], capture_output=True)
 
     def drive():
         try:
@@ -120,8 +199,7 @@ def main() -> int:
             check("Don't allow refuses", permission(lambda: press("button0")) == [False])
             check("a spoken no refuses", permission(lambda: app.ui.put(lambda: submit("No.", spoken=True))) == [False])
             check("the question goes away", not app.card_high and not app.waiting)
-            move(app.x + app.wide / 2, app.y + app.high / 2)
-            click(app.x + app.wide - round(6 * u), app.y + round(3 * u))
+            busy_checks()
             time.sleep(1.5)              # the X ends the main loop before this is over
         finally:
             user.mouse_event(4, 0, 0, 0, 0)
@@ -129,12 +207,14 @@ def main() -> int:
                 forced.append(1)
                 app.ui.put(app.quit)
 
-    threading.Thread(target=drive, daemon=True).start()
+    driver = threading.Thread(target=drive, daemon=True)
+    driver.start()
     app.root.mainloop()
+    driver.join(5)
     check("the X closes ZeroDive", not forced and app.closing)
     user.SetCursorPos(*start)
     print(f"TOTAL {sum(checks)}/{len(checks)}")
-    return 0 if len(checks) == 17 and all(checks) else 1
+    return 0 if len(checks) == 27 and all(checks) else 1
 
 
 if __name__ == "__main__":

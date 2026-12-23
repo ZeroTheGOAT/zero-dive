@@ -78,6 +78,9 @@ class Hands:
         self._lost = 0                   # the window to bring back after that click
         self._clicked = False            # the user clicked since this action began
         self._held, self._click_time = False, 0.0
+        self.aside = lambda *points: contextlib.nullcontext()   # moves our own bar out of the way of a click
+        self.on_bar = lambda x, y: False
+        self._resting: tuple[int, int] | None = None            # where the user's pointer was on our bar
         if watch_user:
             threading.Thread(target=self._watch, daemon=True).start()
 
@@ -120,7 +123,8 @@ class Hands:
             try:
                 front, held = win32.foreground(), self._forget_buttons()
                 if held:
-                    if not self._held:
+                    # The user may press our own buttons while we work.
+                    if not self._held and win32.pid_of(win32.root_at(*win32.cursor())) not in win32.OWN_PIDS:
                         self._clicked, self._lost = True, self._lost or self._front
                     self._click_time = time.perf_counter()
                 elif not self._lost:
@@ -136,7 +140,7 @@ class Hands:
 
     def regain(self) -> None:
         """If the user clicked into another program meanwhile, go back to the window ZeroDive was working in."""
-        self._clicked = False
+        self._clicked, self._resting = False, None
         lost = self._lost
         if not lost:
             return
@@ -212,11 +216,26 @@ class Hands:
     def _pin(x: int, y: int) -> None:
         win32.user32.ClipCursor(ctypes.byref(w.RECT(x, y, x + 1, y + 1)))
 
+    @contextlib.contextmanager
+    def _working_at(self, *points):
+        """Use the mouse there, then give the pointer back if the user was about to press a button on our bar."""
+        with self.aside(*points), self._lock:
+            now = win32.cursor()         # before the pointer is held somewhere else
+            self._resting = now if self.on_bar(*now) else None
+            try:
+                with self._held_at(*points[0]):
+                    yield
+            finally:
+                if self._resting:
+                    time.sleep(0.05)     # the program must have received the click first
+                    win32.user32.SetCursorPos(*self._resting)
+                    self._resting = None
+
     # --- actions --------------------------------------------------------------------------
     def click(self, x: int, y: int, button: str = "left", count: int = 1) -> None:
         """The pointer is held on the spot for these few milliseconds, so the user moving the mouse cannot spoil it."""
         down, up = _BUTTONS[button]
-        with self._lock, self._held_at(x, y):
+        with self._working_at((x, y)):
             self.move(x, y)
             self.sleep(0.012)
             there = self._at(x, y)
@@ -229,7 +248,7 @@ class Hands:
             self._forget_buttons()       # these presses were ours
 
     def drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
-        with self._lock, self._held_at(x1, y1):
+        with self._working_at((x1, y1), (x2, y2)):
             self.move(x1, y1)
             self.sleep(0.03)
             self._send(self._at(x1, y1), self._mouse(0x0002))
@@ -248,14 +267,15 @@ class Hands:
                 self._forget_buttons()
 
     def scroll(self, x: int, y: int, dx: int = 0, dy: int = 0) -> None:
-        self.move(x, y)
-        there = self._at(x, y)
-        for _ in range(abs(dy)):
-            self._send(there, self._mouse(0x0800, data=120 if dy > 0 else -120))
-            self.sleep(0.01)
-        for _ in range(abs(dx)):
-            self._send(there, self._mouse(0x1000, data=120 if dx > 0 else -120))
-            self.sleep(0.01)
+        with self._working_at((x, y)):
+            self.move(x, y)
+            there = self._at(x, y)
+            for _ in range(abs(dy)):
+                self._send(there, self._mouse(0x0800, data=120 if dy > 0 else -120))
+                self.sleep(0.01)
+            for _ in range(abs(dx)):
+                self._send(there, self._mouse(0x1000, data=120 if dx > 0 else -120))
+                self.sleep(0.01)
 
     def press(self, combo: str) -> None:
         vks = parse_combo(combo)

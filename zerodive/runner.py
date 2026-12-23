@@ -356,6 +356,8 @@ class Runner:
             root = win32.root_at(x, y)
             if root in ours or (root and win32.pid_of(root) == win32.pid_of(c.hwnd)):
                 return x, y
+        if win32.pid_of(win32.root_at(cx, cy)) in win32.OWN_PIDS:
+            return cx, cy                # only our own bar, and that steps aside for the click
         raise Miss(f'"{c.name}" is covered by the window "{win32.title(win32.root_at(cx, cy))}"')
 
     def _ready(self) -> None:

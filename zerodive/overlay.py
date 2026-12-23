@@ -46,6 +46,13 @@ def click_through(hwnd: int, on: bool) -> None:
     win32.user32.SetLayeredWindowAttributes(ctypes.c_void_p(hwnd), 0, 255, 2)  # a layered window shows nothing until this is set
 
 
+def never_active(hwnd: int, on: bool) -> None:
+    """While on, the window can be clicked without taking the keyboard from the program in front."""
+    get, put = win32.user32.GetWindowLongPtrW, win32.user32.SetWindowLongPtrW
+    style = get(hwnd, -20)
+    put(hwnd, -20, (style | 0x08000000) if on else (style & ~0x08000000))
+
+
 def _overlap(a: Rect, b: Rect) -> int:
     return max(0, min(a[2], b[2]) - max(a[0], b[0])) * max(0, min(a[3], b[3]) - max(a[1], b[1]))
 

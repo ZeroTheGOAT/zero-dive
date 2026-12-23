@@ -1,10 +1,12 @@
 """The ZeroDive bar at the top of the screen: talk or type, with the answer in a small card under it."""
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import ctypes.wintypes as w
 import json
 import math
+import multiprocessing
 import os
 import queue
 import re
@@ -19,7 +21,7 @@ from .agent import Agent, simple_command, wants_answer
 from .eyes import Eyes
 from .hands import Hands
 from .models import ROOT, Model, ModelError
-from .overlay import Overlay, click_through, hide_from_capture
+from .overlay import Overlay, click_through, hide_from_capture, never_active
 from .voice import NO, STOP_WORDS, YES, plain
 
 BG, CARD, INK, DIM, HOT, BLUE = "#585858", "#6a6a6a", "#ffffff", "#d2d2d2", "#ffb27a", "#92c7f9"
@@ -58,6 +60,7 @@ class App:
         self.show_until = 0.0                      # when the card under the bar folds away
         self.words = self.hint = ""                # what is being said right now; what a button does
         self.over = False                          # the mouse is on the bar
+        self.last_over = 0.0
         self.away = False                          # the bar moved aside for a drawing
         self._build()
         if problem:
@@ -164,6 +167,10 @@ class App:
         x, y = win32.cursor()
         near = round(12 * self.unit) if self.over else 0
         over = self.x - near <= x < self.x + self.wide + near and self.y - near <= y < self.y + self.high + near
+        if over:
+            self.last_over = time.perf_counter()
+        elif self.busy and time.perf_counter() - self.last_over < 0.5:
+            return                                 # the pointer may only be away for a click of our own
         if over != self.over:
             self.over = over
             self._place()
@@ -215,7 +222,7 @@ class App:
         if self.dragged:
             self._go_home((self.x, self.y))
             self._save(place=list(self.home))
-        else:
+        elif not self.busy or self.waiting:        # typing here would take the keyboard from the running task
             self._type_here()
         return "break"
 
@@ -253,6 +260,8 @@ class App:
             pass                                   # only a convenience
 
     def _menu(self, event) -> None:
+        if self.busy and not self.waiting:
+            return
         menu = tk.Menu(self.root, tearoff=0, bg=CARD, fg=INK, activebackground=HOT, relief="flat", font=("Segoe UI", -round(13 * self.unit)))
         ticked = tk.BooleanVar(menu, self.subtitles)
         menu.add_checkbutton(label="Subtitles when I ask something", variable=ticked, command=self.toggle_subtitles, selectcolor=INK)
@@ -604,9 +613,29 @@ class App:
 
     # --- the agent's thread -----------------------------------------------------------------
     def _reachable(self, yes: bool) -> None:
-        """While ZeroDive works, its window lets clicks through, so it can never block a button."""
-        for part in self.parts:
-            click_through(part, not yes)
+        """While ZeroDive works, the card lets clicks through. The bar's buttons still work, without taking the keyboard."""
+        bar, card, closer = self.parts
+        click_through(card, not yes)
+        for part in (bar, closer):
+            never_active(part, not yes)
+
+    def _on_bar(self, x: int, y: int) -> bool:
+        edge = round(12 * self.unit)
+        return self.x - edge <= x < self.x + self.wide + edge and self.y - edge <= y < self.y + self.high + edge
+
+    @contextlib.contextmanager
+    def _aside(self, *points):
+        """Let a click of our own reach what lies under the bar."""
+        bar = [self.parts[0], self.parts[2]] if any(self._on_bar(*p) for p in points) else []
+        for part in bar:
+            click_through(part, True)
+        try:
+            yield
+        finally:
+            if bar:
+                time.sleep(0.05)     # Windows delivers the click a moment later
+            for part in bar:
+                click_through(part, False)
 
     def _work(self) -> None:
         overlay = Overlay()
@@ -614,6 +643,7 @@ class App:
         eyes = Eyes()
         self.agent = Agent(self.model, eyes, Hands(), confirm=self._confirm, ask=self._ask, overlay=overlay,
                            show=lambda s: self.ui.put(lambda: self._add("step", s, None)))
+        self.agent.hands.aside, self.agent.hands.on_bar = self._aside, self._on_bar
         self.overlay, self.eyes = overlay, eyes
         if self.model:
             self.model.warm()
@@ -780,6 +810,16 @@ def already_open() -> bool:
     return True
 
 
+def _leave(app: App) -> None:
+    """Closed in the middle of a task, the agent may still be waiting for the model's reply. Do not wait with it."""
+    while not app.closing:
+        time.sleep(0.2)
+    time.sleep(3)
+    for child in multiprocessing.active_children():
+        child.terminate()
+    os._exit(0)
+
+
 def start(spec: str = "", voice: bool = True) -> int:
     if already_open():
         return 0
@@ -788,5 +828,7 @@ def start(spec: str = "", voice: bool = True) -> int:
         model, problem = Model(spec), ""
     except ModelError as e:
         model, problem = None, f"No AI model yet: {e}"
-    App(model, problem, voice).root.mainloop()
+    app = App(model, problem, voice)
+    threading.Thread(target=_leave, args=(app,), daemon=True).start()
+    app.root.mainloop()
     os._exit(0)              # everything is closed by now; waiting for the network threads would take seconds

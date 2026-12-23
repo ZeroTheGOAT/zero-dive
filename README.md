@@ -21,7 +21,7 @@ A small bar opens at the top of the screen with the microphone on. Drag it anywh
 - "Okay, press it for me." It remembers the chat until you say "new chat" (or right-click the bar) or close it.
 - "Stop."
 
-The speaker button turns its spoken answers off or on, and ZeroDive remembers that. Subtitles appear only when you ask something, or when a command fails or needs your OK. To turn them off, right-click the bar and untick "Subtitles when I ask something"; "Show the chat" in the same menu has everything that was said. `Ctrl+Alt+G` turns the microphone on and off. It also turns itself off after 3 quiet minutes. You can type instead. One task without the window: `.venv\Scripts\python -m zerodive "open calculator"`. Choose a model with `-m openrouter:openai/gpt-6-luna`.
+The speaker button turns its spoken answers off or on, and ZeroDive remembers that. The speaker, mic and close buttons also work while a task is running. Subtitles appear only when you ask something, or when a command fails or needs your OK. To turn them off, right-click the bar and untick "Subtitles when I ask something"; "Show the chat" in the same menu has everything that was said. `Ctrl+Alt+G` turns the microphone on and off. It also turns itself off after 3 quiet minutes. You can type instead. One task without the window: `.venv\Scripts\python -m zerodive "open calculator"`. Choose a model with `-m openrouter:openai/gpt-6-luna`.
 
 **To stop it:** say "stop" or press Esc. You can move the mouse while it works. If you click into another program, it goes back to its own window; if you click while it is typing, it stops, so the text cannot end up in the wrong place.
 
@@ -52,7 +52,7 @@ No real AI model was used for this first table. Clicks and typing are scored by 
 | Full loop with a stand-in model | 13/13 | |
 | Drawings in the right place, following a moved window (`marks_test.py`) | 19/19 | |
 | Clicks while someone keeps moving the mouse, and clicks elsewhere (`accuracy.py jiggle`) | 43/43 | about 140 ms |
-| The bar under a real mouse: speaker, typing, dragging, X, subtitles, permission (`bar_test.py`) | 17/17 | |
+| The bar under a real mouse: speaker, typing, dragging, X, subtitles, permission (`bar_test.py`), also during a task | 27/27 | |
 | Spoken commands heard exactly (synthetic US voices) | 14/14 | 0.62 s after you stop talking |
 | Spoken commands through the bar to clicks and drawings | 13/13 | |
 
