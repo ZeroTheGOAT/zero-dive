@@ -70,6 +70,30 @@ class Scene:
         return win, frozenset(c.signature() for c in self.controls)
 
 
+def labels(controls: list[Control]) -> dict[int, str]:
+    """What stands next to each of several buttons that look the same: {id: "Oat milk"} for one of nine "Add to cart"."""
+    groups: dict[tuple, list[Control]] = {}
+    for c in controls:
+        if c.role in ACTIONABLE and c.name and c.role not in ("document", "cell"):
+            groups.setdefault((c.role, c.name), []).append(c)
+    texts = [c for c in controls if c.name and len(c.name) < 200 and c.role in ("text", "link", "header", "listitem", "cell", "image", "group")][:400]
+    out: dict[int, str] = {}
+    for (_, name), same in groups.items():
+        if not 1 < len(same) <= 80:
+            continue
+        near: dict[int, list] = {}
+        for order, t in enumerate(texts):
+            if t.name == name or any(c.rect[0] >= t.rect[0] and c.rect[1] >= t.rect[1] and c.rect[2] <= t.rect[2] and c.rect[3] <= t.rect[3] for c in same):
+                continue                     # its own caption, or something around it
+            gap = lambda c: max(t.rect[0] - c.rect[2], c.rect[0] - t.rect[2], 0) ** 2 + max(t.rect[1] - c.rect[3], c.rect[1] - t.rect[3], 0) ** 2
+            closest = min(same, key=gap)
+            near.setdefault(closest.id, []).append((gap(closest), order, t.name))
+        for id_, found in near.items():
+            words = [w for _, w in sorted((order, w) for _, order, w in sorted(found)[:2])]
+            out[id_] = " ".join(dict.fromkeys(" ".join(words).split("\n")))[:80]
+    return out
+
+
 # --- reader process ---------------------------------------------------------------------------
 _PROPS = (30000, 30001, 30003, 30005, 30008, 30010, 30011, 30019, 30022, 30045, 30070, 30079, 30086)
 
@@ -243,6 +267,70 @@ class Screen:
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=quality)
         return base64.b64encode(buf.getvalue()).decode(), im.size, actual
+
+
+_HUES = {"red": ((0, 14), (345, 360)), "orange": ((14, 50),), "yellow": ((44, 70),), "green": ((75, 165),), "cyan": ((165, 200),),
+         "blue": ((200, 260),), "purple": ((260, 300),), "pink": ((300, 345),)}
+
+
+def nearest_dot(img: np.ndarray, colour: str, at: tuple[int, int], skip: list = (), reach: int = 300) -> tuple[int, int] | None:
+    """The middle of the nearest small spot of a strong colour, in pixels of the picture. A model points tens of pixels beside it."""
+    x0, y0 = max(at[0] - reach, 0), max(at[1] - reach, 0)
+    part = img[y0:at[1] + reach, x0:at[0] + reach].astype(np.float32)
+    if not part.size:
+        return None
+    high, low = part.max(axis=2), part.min(axis=2)
+    spread = np.maximum(high - low, 1e-3)
+    r, g, b = part[..., 0], part[..., 1], part[..., 2]
+    if colour == "white":
+        mask = low > 235
+    elif colour == "black":
+        mask = high < 40
+    else:
+        hue = np.where(high == r, (g - b) / spread % 6, np.where(high == g, (b - r) / spread + 2, (r - g) / spread + 4)) * 60
+        mask = np.any([(hue >= a) & (hue <= z) for a, z in _HUES[colour]], axis=0) & (high > 140) & (spread > 0.6 * high)
+    for l, t, r_, b_ in skip:                # buttons and small pictures may have the same colour
+        mask[max(t - y0, 0):max(b_ - y0, 0), max(l - x0, 0):max(r_ - x0, 0)] = False
+    ys, xs = np.nonzero(mask)
+    order = np.argsort((xs + x0 - at[0]) ** 2 + (ys + y0 - at[1]) ** 2)
+    done = np.zeros_like(mask)
+    tries = 0
+    for i in order:
+        x, y = int(xs[i]), int(ys[i])
+        if done[y, x]:
+            continue
+        tries += 1
+        if tries > 60:
+            break
+        spot, todo = [], [(x, y)]
+        done[y, x] = True
+        while todo and len(spot) < 4000:
+            cx, cy = todo.pop()
+            spot.append((cx, cy))
+            for nx, ny in ((cx + 1, cy), (cx - 1, cy), (cx, cy + 1), (cx, cy - 1)):
+                if 0 <= ny < mask.shape[0] and 0 <= nx < mask.shape[1] and mask[ny, nx] and not done[ny, nx]:
+                    done[ny, nx] = True
+                    todo.append((nx, ny))
+        if len(spot) < 12:
+            continue                         # a speck, or the edge of a letter
+        wide, tall = (max(p[k] for p in spot) - min(p[k] for p in spot) + 1 for k in (0, 1))
+        if max(wide, tall) <= 45:
+            x, y = round(sum(p[0] for p in spot) / len(spot)), round(sum(p[1] for p in spot) / len(spot))
+        elif len(spot) >= 4000 or len(spot) > 0.9 * wide * tall:
+            continue                         # a plain area, not dots that touch
+        return x + x0, y + y0
+    return None
+
+
+def shrink(jpeg: str, max_edge: int = 768) -> tuple[str, np.ndarray]:
+    """A smaller copy of a screenshot to remember, and a tiny one to tell whether the next is any different."""
+    from PIL import Image
+    im = Image.open(io.BytesIO(base64.b64decode(jpeg)))
+    tiny = np.asarray(im.convert("RGB").resize((160, 90))).astype(np.int16)
+    im.thumbnail((max_edge, max_edge), Image.Resampling.LANCZOS)
+    buf = io.BytesIO()
+    im.save(buf, "JPEG", quality=75)
+    return base64.b64encode(buf.getvalue()).decode(), tiny
 
 
 def changed_fraction(a: np.ndarray, b: np.ndarray) -> float:

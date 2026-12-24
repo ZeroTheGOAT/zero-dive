@@ -1,4 +1,4 @@
-"""The card that a right-click on the bar opens: provider, model, thinking effort, and the other settings."""
+"""The card that a right-click on the bar opens: the model that thinks, the one that writes down speech, and the other settings."""
 from __future__ import annotations
 
 import threading
@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 
 from . import models
-from .models import CONFIG, PROVIDERS, TITLES, ModelError, Offer
+from .models import CONFIG, EARS, PROVIDERS, SPEECH, TITLES, ModelError, Offer, provider_of
 
 BG, PLATE, OVER, INK, DIM, FAINT = "#585858", "#484848", "#6b6b6b", "#ffffff", "#d2d2d2", "#b0b0b0"
 BLUE, DARK, BAD = "#92c7f9", "#13202c", "#ffb4b4"
@@ -23,8 +23,10 @@ class Panel:
         self.high = 0                       # what the page needs, for the card around it
         self.note, self.bad = "", False     # the line under the thinking efforts
         self.trying = ""                    # the model that is being tried out
+        self.ears_note, self.ears_bad = "", False      # the line under the transcription model
+        self.ears = False                   # the pages are about the transcription model
         self.provider = ""                  # the one whose models are listed
-        self.offers: dict[str, list[Offer]] = {}
+        self.offers: dict[tuple, list[Offer]] = {}     # by what they are for and the provider
         self.focused = False                # the card has had the keyboard, so losing it means a click elsewhere
         self.turn = 0                       # answers for a page that is gone are ignored
         self.art: dict = {}
@@ -70,10 +72,10 @@ class Panel:
     def back(self) -> None:
         if self.page == "main":
             self.close()
-        elif self.page in ("providers", "models"):
-            self.main() if self.page == "providers" else self.providers()
+        elif self.page == "providers":
+            self.main()
         else:
-            self.providers()
+            self.providers(self.ears)
 
     def _learned(self, offers: list[Offer]) -> None:
         model = self.app.model
@@ -198,12 +200,13 @@ class Panel:
     # --- the pages --------------------------------------------------------------------------
     def main(self) -> None:
         self._begin("main")
+        self.ears = False
         app, c, px, model = self.app, self.body, self.px, self.app.model
         levels = (model.levels or []) if model else []
         waiting = bool(model and model.levels is None)
         note = self.note
         if not note and levels:
-            note = "Off is fastest. More thinking is slower and costs more."
+            note = "ZeroDive acts at once, and thinks this hard only when it is stuck."
         elif not note and waiting:
             note = "Looking up its thinking efforts\u2026"
         elif not note and model:
@@ -232,7 +235,7 @@ class Panel:
             y += px(34)
         c.coords(words, px(14), y)
         c.tag_raise(words)
-        y = group + px(6)
+        y = self._hearing(group + px(6)) + px(6)
 
         def after(action):
             return lambda: (self.close(), action())
@@ -241,14 +244,37 @@ class Panel:
         y = self._row(c, y, "new", "New chat", after(app.new_chat))
         y = self._row(c, y, "home", "Move back to the top centre", after(app.move_home))
         y = self._row(c, y, "quit", "Close ZeroDive", app.quit)
-        self._end(0, y)
+        self._end(0, y, 540)
 
-    def providers(self) -> None:
+    def _hearing(self, top: int) -> int:
+        """The second plate: who writes down speech."""
+        c, px, spec = self.body, self.px, self.app.hearing()
+        provider = spec.partition(":")[0]
+        note = self.ears_note or ("Words appear while you speak." if models.listens_live(spec) else "Words appear when you finish speaking." if spec else "Choose who writes down what you say.")
+        words = c.create_text(px(14), 0, anchor="nw", width=self.wide - px(28), text=note, font=self.fonts["small"], fill=BAD if self.ears_bad else FAINT)
+        tall = c.bbox(words)[3] - c.bbox(words)[1]
+        high = px(4) + 2 * px(34) + tall + px(10)
+        self._plate(c, 0, top, self.wide, high, px(11), PLATE)
+        y = self._row(c, top + px(4), "ears-provider", "Transcription", lambda: self.providers(True), TITLES.get(provider, "Choose"), mark=NEXT, on=PLATE)
+        y = self._row(c, y, "ears-model", "Model", lambda: self.models(provider, True) if provider in SPEECH and self._has_key(provider) else self.providers(True),
+                      (EARS.get("title") if EARS.get("model") == spec else "") or models.speech_title(spec) or "None yet", mark=NEXT, on=PLATE)
+        c.coords(words, px(14), y)
+        c.tag_raise(words)
+        return top + high
+
+    def _has_key(self, name: str) -> bool:
+        return name not in LOCAL and bool(CONFIG.get(provider_of(name).key))
+
+    def _spec(self) -> str:
+        """What is in use now, as provider:model."""
+        return self.app.hearing() if self.ears else self.app.model.spec if self.app.model else ""
+
+    def providers(self, ears: bool = False) -> None:
         self._begin("providers")
-        head, y = self._title("Provider"), 0
-        current = self.app.model.provider if self.app.model else ""
-        ready = lambda name: name not in LOCAL and bool(CONFIG.get(PROVIDERS[name].key))
-        for name in sorted(TITLES, key=lambda n: (n != current, not ready(n), n in LOCAL, n == "custom")):
+        self.ears = ears
+        head, y = self._title("Transcription provider" if ears else "Provider"), 0
+        current, ready = self._spec().partition(":")[0], self._has_key
+        for name in sorted(SPEECH if ears else PROVIDERS, key=lambda n: (n != current, not ready(n), n in LOCAL, n == "custom")):
             state = "On this PC" if name in LOCAL else "Key saved" if ready(name) else "Add an address" if name == "custom" else "Add a key"
             if name == "custom" and CONFIG.get("ZERODIVE_BASE_URL"):
                 state = "Address saved"
@@ -261,7 +287,7 @@ class Panel:
         """The user pastes a key here. It is hidden, kept in .env on this PC, and sent to that provider only."""
         self.provider = provider
         custom = provider == "custom"
-        self.wants = "ZERODIVE_BASE_URL" if custom else PROVIDERS[provider].key
+        self.wants = "ZERODIVE_BASE_URL" if custom else provider_of(provider).key
         self._begin("key")
         y = self._title(TITLES[provider])
         self.field.configure(show="" if custom else "\u2022")
@@ -277,12 +303,13 @@ class Panel:
         self._press(self.body, "save", self._entered, (plate, usual, bright))
         self._end(y, y2 + h + self.px(4))
 
-    def models(self, provider: str) -> None:
+    def models(self, provider: str, ears: bool | None = None) -> None:
         self.provider = provider
+        self.ears = self.ears if ears is None else ears
         self._begin("models")
         head = self._title(TITLES[provider], key=provider not in LOCAL)
         self.head_high = self._input(head, "Search models") + self.px(6)
-        if provider in self.offers:
+        if (self.ears, provider) in self.offers:
             self._list()
             return
         self._say("Getting the list of models\u2026")
@@ -294,17 +321,17 @@ class Panel:
         self._end(self.head_high, self.body.bbox(item)[3] + self.px(8))
 
     def _load(self, provider: str, then) -> None:
-        turn = self.turn
+        turn, ears = self.turn, self.ears
 
         def work():
             try:
-                found, problem = models.list_models(provider), None
+                found, problem = (models.list_transcribers if ears else models.list_models)(provider), None
             except ModelError as e:
                 found, problem = [], e
 
             def show():
                 if found:
-                    self.offers[provider] = found
+                    self.offers[ears, provider] = found
                 if turn != self.turn or not self.shown:
                     return
                 if not problem:
@@ -320,14 +347,14 @@ class Panel:
 
     def _list(self) -> None:
         words = self.field.get().lower().split()
-        found = [o for o in self.offers.get(self.provider, []) if all(x in f"{o.id} {o.title}".lower() for x in words)]
+        found = [o for o in self.offers.get((self.ears, self.provider), []) if all(x in f"{o.id} {o.title}".lower() for x in words)]
         c, y = self.body, 0
         c.delete("all")
         c.configure(cursor="")
-        now = self.app.model.spec if self.app.model else ""
+        now = self._spec()
         found.sort(key=lambda o: f"{self.provider}:{o.id}" != now)
         for n, o in enumerate(found):
-            under = " \u00b7 ".join(x for x in (o.price and (o.price if o.price == "Free" else o.price + " per million tokens"), "" if o.vision else "no pictures") if x)
+            under = o.price if self.ears else " \u00b7 ".join(x for x in (o.price and (o.price if o.price == "Free" else o.price + " per million tokens"), "" if o.vision else "no pictures") if x)
             y = self._row(c, y, f"m-{n}", o.title, lambda o=o: self.choose(o), under=under or (o.id if o.id != o.title else ""),
                           mark=TICK if f"{self.provider}:{o.id}" == now else "")
         exact = self.field.get().strip()
@@ -338,14 +365,15 @@ class Panel:
     # --- what the user does -------------------------------------------------------------------
     def _typed(self, event) -> None:
         self._hint()
-        if self.page == "models" and event.keysym not in ("Return", "Escape") and (self.provider in self.offers or self.field.get().strip()):
+        if self.page == "models" and event.keysym not in ("Return", "Escape") and ((self.ears, self.provider) in self.offers or self.field.get().strip()):
             self._list()
 
     def _entered(self, _event=None) -> None:
         words = self.field.get().strip()
         if self.page == "models":
-            first = next((o for o in self.offers.get(self.provider, []) if words.lower() in (o.id.lower(), o.title.lower())), None)
-            if words and (first or not self.offers.get(self.provider)):
+            known = self.offers.get((self.ears, self.provider), [])
+            first = next((o for o in known if words.lower() in (o.id.lower(), o.title.lower())), None)
+            if words and (first or not known):
                 self.choose(first or Offer(words, words.rpartition("/")[2]))
         elif self.page == "key" and words:
             if self.wants == "ZERODIVE_BASE_URL" and not words.startswith(("http://", "https://")):
@@ -354,12 +382,15 @@ class Panel:
                 models.save_env(self.wants, words)
             except (ValueError, OSError) as e:
                 return self.key(self.provider, f"That could not be saved: {e}.")
-            self.offers.pop(self.provider, None)
+            self.offers.pop((False, self.provider), None)
+            self.offers.pop((True, self.provider), None)
             self.models(self.provider)
 
     def choose(self, offer: Offer) -> None:
         old = self.app.model
         spec = f"{self.provider}:{offer.id}"
+        if self.ears:
+            return self._try_ears(spec, offer.title)
         levels = offer.levels if offer.levels is not None else models.levels_of(self.provider, offer.id)
         self._try(spec, models.nearest(old.effort if old else "none", levels),
                   {"title": offer.title, "levels": levels, "vision": offer.vision, "most": offer.most})
@@ -376,6 +407,22 @@ class Panel:
         self.note, self.bad = f"Trying {known['title']}\u2026", False
         self.main()
         self.app.try_model(spec, effort, known, self._tried)
+
+    def _try_ears(self, spec: str, title: str) -> None:
+        if self.trying:
+            return
+        self.trying = spec
+        self.ears_note, self.ears_bad = f"Trying {title}\u2026", False
+        self.main()
+        self.app.try_ears(spec, title, self._tried_ears)
+
+    def _tried_ears(self, words: str, bad: bool) -> None:
+        self.trying, self.ears_note, self.ears_bad = "", words, bad
+        if self.page == "main":
+            self.main()
+        elif bad:
+            self.app._add("bad", words)
+        self.ears_note, self.ears_bad = "", False
 
     def progress(self, words: str) -> None:
         self.note = words

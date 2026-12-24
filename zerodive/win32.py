@@ -191,11 +191,28 @@ class _LASTINPUT(ctypes.Structure):
     _fields_ = [("cbSize", w.UINT), ("time", w.DWORD)]
 
 
-def idle_seconds() -> float:
-    """How long since anyone touched the mouse or keyboard."""
+def last_input() -> int:
+    """When the mouse or keyboard was last used, by anyone, in Windows' own milliseconds."""
     info = _LASTINPUT(cbSize=ctypes.sizeof(_LASTINPUT))
     user32.GetLastInputInfo(ctypes.byref(info))
-    return ((kernel32.GetTickCount() - info.time) & 0xFFFFFFFF) / 1000
+    return info.time
+
+
+def idle_seconds() -> float:
+    """How long since anyone touched the mouse or keyboard."""
+    return ((kernel32.GetTickCount() - last_input()) & 0xFFFFFFFF) / 1000
+
+
+def same_scale(hwnd: int) -> bool:
+    """False for an old program that Windows enlarges: it answers in its own, smaller pixels."""
+    return user32.GetDpiForWindow(w.HWND(hwnd)) == user32.GetDpiForWindow(w.HWND(user32.FindWindowW("Shell_TrayWnd", None)))
+
+
+def hit_test(hwnd: int, x: int, y: int) -> int:
+    """Which part of its frame the window says is there: 8 minimize, 9 maximize, 20 close."""
+    out = ctypes.c_size_t()
+    user32.SendMessageTimeoutW(w.HWND(hwnd), 0x0084, 0, w.LPARAM((y & 0xFFFF) << 16 | x & 0xFFFF), 2, 200, ctypes.byref(out))
+    return out.value
 
 
 def root_at(x: int, y: int) -> int:

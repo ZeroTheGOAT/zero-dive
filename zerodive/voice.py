@@ -1,30 +1,32 @@
 """Hearing and speaking.
 
-Whether somebody speaks is decided on this PC. With ZERODIVE_STT set, the sound of what was said (never the silence
-in between) is sent to that service; otherwise, or when it cannot be reached, it is written down on this PC.
-ZeroDive stores no sound.
+Whether somebody speaks is decided on this PC. The sound of what was said (never the silence in between) goes to the
+service chosen in the window, and to no other. When none was chosen there, .env decides: ZERODIVE_STT, a live service or one that gets
+finished sentences; ZERODIVE_STT_BACKUP for sentences that a live one did not answer; ZERODIVE_STT_FINAL to write
+down every finished sentence once more.
+Nothing is written down on this PC: when neither answers, the user is told. ZeroDive stores no sound.
 """
 from __future__ import annotations
 
+import base64
 import difflib
-import glob
-import importlib.util
+import io
 import json
-import os
 import queue
 import re
 import threading
 import time
+import wave
 from collections import deque
+from concurrent.futures import Future, ThreadPoolExecutor
+from pathlib import Path
 
 import numpy as np
 
-from .models import CONFIG
+from .allow import grants
+from .models import CONFIG, EARS, TITLES, _reason, address, listens_live, provider_of
 
 RATE, BLOCK = 16000, 512         # 32 ms per block
-ASR = ("istupakov/parakeet-tdt-0.6b-v2-onnx", "13288b36e8b7a7e90d46f10cae60d9c5ec7b1d45")  # the exact version that was tested
-ASR_FILES = ["config.json", "vocab.txt", "nemo128.onnx", "*int8.onnx", "README.md"]
-WHISPER = ("deepdml/faster-whisper-large-v3-turbo-ct2", "4df90f75321148c3a29a9e2351b7ddf8f5b115a8")
 PHANTOMS = {"thank you", "thanks", "thanks for watching", "thank you for watching", "you", "bye", "bye bye"}
 UNFINISHED = re.compile(r"(?:\b(?:uh+|um+|and|or|but|the|a|an|to|my|your|of|with|for|can you|could you|i want|i want you|show me|where is)"
                         r"|^(?:open|click|type|search|find|press|select|minimize|mark))$")
@@ -51,6 +53,8 @@ def permission(text: str, question: str, over: bool = False) -> bool | str | Non
     words = plain(text)
     if words in NO:
         return False
+    if not over and grants(text):
+        return text.strip()              # "yes, and don't ask again": the runner works out what that allows
     core = [x for x in words.split() if x not in _FILL]
     firm = not over or words.split()[:1] in (["yes"], ["yeah"], ["yep"])
     if words in YES:
@@ -81,13 +85,11 @@ class SpeechGate:
     """Is somebody speaking? Silero's small detector, fed one block at a time."""
 
     def __init__(self):
-        import faster_whisper
         import onnxruntime as ort
         options = ort.SessionOptions()
         options.inter_op_num_threads = options.intra_op_num_threads = 1
         options.log_severity_level = 4
-        path = os.path.join(os.path.dirname(faster_whisper.__file__), "assets", "silero_vad_v6.onnx")
-        self.net = ort.InferenceSession(path, sess_options=options, providers=["CPUExecutionProvider"])
+        self.net = ort.InferenceSession(str(Path(__file__).with_name("silero_vad_v6.onnx")), sess_options=options, providers=["CPUExecutionProvider"])
         self.reset()
 
     def reset(self) -> None:
@@ -98,43 +100,6 @@ class SpeechGate:
         out, self.h, self.c = self.net.run(None, {"input": np.concatenate([self.tail, block])[None], "h": self.h, "c": self.c})
         self.tail = block[-64:]
         return float(out.reshape(-1)[0])
-
-
-class Whisper:
-    """The careful listener: runs on an NVIDIA card and can be told which names to expect."""
-
-    def __init__(self):
-        spec = importlib.util.find_spec("nvidia")
-        for folder in spec.submodule_search_locations if spec else []:
-            for path in glob.glob(os.path.join(folder, "*", "bin")):
-                os.add_dll_directory(path)
-                os.environ["PATH"] = path + os.pathsep + os.environ["PATH"]
-        from faster_whisper import WhisperModel
-        from huggingface_hub import snapshot_download
-        path = snapshot_download(WHISPER[0], revision=WHISPER[1], local_files_only=True)
-        self.net = WhisperModel(path, device="cuda", compute_type="int8_float16")
-        self(np.zeros(RATE, "float32"))  # the first run is slow; do it before anyone speaks
-
-    def __call__(self, sound: np.ndarray, names: list[str] = (), quick: bool = False) -> str:
-        parts, _ = self.net.transcribe(
-            sound, language="en", beam_size=1 if quick else 5, temperature=0.0, condition_on_previous_text=False,
-            without_timestamps=True, hotwords=", ".join(names) or None, max_new_tokens=20 + int(len(sound) / RATE * 8))
-        kept = [p.text.strip() for p in parts
-                if p.compression_ratio < 2.4 and p.avg_logprob > -1.2 and not (p.no_speech_prob > 0.6 and p.avg_logprob < -0.5)]
-        text = " ".join(kept).strip()
-        if plain(text) in PHANTOMS:
-            return ""                    # what Whisper writes for coughs and hum; none of it is a command
-        # Given only noise, it can read the hints back.
-        return "" if sum(plain(n) in plain(text) for n in names) >= 4 else text
-
-
-def best_transcriber():
-    """Whisper on an NVIDIA card; otherwise Parakeet on the processor."""
-    try:
-        return Whisper()
-    except Exception as e:  # noqa: BLE001 - no card, no driver, or the model is not downloaded
-        print("using the smaller speech model:", type(e).__name__, str(e)[:160])
-        return Transcriber()
 
 
 def joined(parts: list[str]) -> str:
@@ -203,7 +168,7 @@ class Live:
         self._free: list = []            # (connection, when it was opened)
         self._born: dict = {}            # every open connection
         self._lines: list[Line] = []     # sentences in progress, oldest first
-        self._wanted = False
+        self._wanted = self._retired = False
         self._lock = threading.Condition()
         threading.Thread(target=self._keep, daemon=True).start()
 
@@ -216,6 +181,18 @@ class Live:
         if not on:
             for ws in free:
                 self._drop(ws)
+
+    def retire(self) -> None:
+        """Another service takes over."""
+        self._retired = True
+        self.want(False)
+
+    def check(self) -> str:
+        """What is wrong with it, or nothing."""
+        self.want(True)
+        good = self.ready(8)
+        self.want(False)
+        return "" if good else self.problem or "it did not answer"
 
     def ready(self, seconds: float = 0) -> bool:
         with self._lock:
@@ -237,18 +214,23 @@ class Live:
         ws = connect(self.URL + self.model, additional_headers={"Authorization": "Bearer " + self._key},
                      open_timeout=15, close_timeout=1, legacy=True)
         names, size = [], 0
-        for n in self.names()[:100]:
+        for n in self.names()[:30]:      # a long list is ignored; a few names work
+            n = re.sub(r"[^\w .,'():!?;-]|_", " ", n).strip()       # any other character, and the whole request is refused
+            if not n:
+                continue
             size += len(n)
             if size > 1900:
                 break
             names.append(n)
         ws.send(json.dumps({"audioProtocol": "BINARY", "transcribeConfig": {
-            "audioEncoding": "LINEAR16", "sampleRateHertz": RATE, "numberOfChannels": 1, "language": "en-US", "prompts": names}}))
+            "audioEncoding": "LINEAR16", "sampleRateHertz": RATE, "numberOfChannels": 1, "language": "en", "prompts": names,
+            # ZeroDive decides when a sentence ends. If the service does too, it ends one at a short pause, and the rest gets lost.
+            "inworldSttV1Config": {"vadThreshold": 0}}}))
         return ws
 
     def _keep(self) -> None:
         wait = 1.0
-        while True:
+        while not self._retired:
             with self._lock:
                 self._lock.wait_for(lambda: self._wanted and len(self._born) < self.LINES, 5)
                 old = [ws for ws in self._free if time.time() - self._born[ws] > self.AGE][:1]
@@ -294,7 +276,7 @@ class Live:
             waiting, line.waiting = line.waiting, []
             for data in waiting:
                 self._put(ws, data)
-            line.paused_at = time.perf_counter()    # it hears everything only now
+            line.paused_at = time.perf_counter() + 1.5    # it hears everything only now, so its silence means nothing yet
         with self._lock:
             gone = line not in self._lines
         if gone:                         # given up in the meantime
@@ -370,7 +352,7 @@ class Live:
     def result(self, line: Line, seconds: float = 2.5) -> str | None:
         """The sentence, or None when the service did not answer in time."""
         # It does not answer when it heard nothing new since its last answer, so that silence is an answer too.
-        nothing_new = lambda: line.ws and not line.speech and time.perf_counter() - line.paused_at > 0.8
+        nothing_new = lambda: line.ws and not line.speech and time.perf_counter() - line.paused_at > 1.5
         end = time.perf_counter() + seconds
         with self._lock:
             while not line.done and not nothing_new() and time.perf_counter() < end:
@@ -391,39 +373,149 @@ class Live:
             self._drop(ws)               # a late answer must not end up in another sentence
 
 
-class Backup:
-    """The speech model on this PC, loaded only when it is needed."""
+class Careful:
+    """A transcription model that gets the finished sentence in one piece, so no words show while they are spoken.
 
-    def __init__(self):
-        self.net = None
+    It is paid by the second of speech, so silence costs nothing.
+    """
 
-    def __call__(self, sound, names=(), quick=False) -> str:
-        if quick and not self.net:
-            return ""
-        self.net = self.net or best_transcriber()
-        return self.net(sound, names, quick)
+    def __init__(self, model: str, provider: str = "openrouter"):
+        import httpx
+        self.model, self.provider, self.problem = model, provider, ""
+        self.url, headers = address(provider)
+        # Not HTTP/2: there, two threads on one connection disturb each other on Windows, and one of the requests is lost.
+        self.http = httpx.Client(headers=headers, timeout=httpx.Timeout(8, connect=5), limits=httpx.Limits(keepalive_expiry=300))
+        self._used = 0.0
+        self._one = threading.Lock()     # with little credit left, OpenRouter refuses a second request beside the first
+
+    def warm(self) -> None:
+        """Somebody starts to speak: have the connection open by the time they finish."""
+        if time.perf_counter() - self._used > 60:
+            self._used = time.perf_counter()
+            try:
+                self.http.head(self.url + "/models")
+            except Exception:  # noqa: BLE001
+                pass
+
+    def check(self) -> str:
+        """What is wrong with it, or nothing. It gets one second of faint noise."""
+        return "" if self(np.random.default_rng(1).normal(0, 0.002, RATE).astype("float32")) is not None else self.problem or "it did not answer"
+
+    def __call__(self, sound: np.ndarray, names: list[str] = (), wanted=lambda: True) -> str | None:
+        """The words, "" when there are none, or None when it did not answer. Skipped when it is no longer wanted by its turn."""
+        with self._one:
+            return self._ask(sound, names) if wanted() else None
+
+    def _ask(self, sound: np.ndarray, names: list[str]) -> str | None:
+        self._used = time.perf_counter()
+        body = io.BytesIO()
+        with wave.open(body, "wb") as w:
+            w.setparams((1, 2, RATE, 0, "NONE", ""))
+            w.writeframes((np.clip(sound, -1, 1) * 32767).astype("<i2").tobytes())
+        ask = {"model": self.model, "language": "en"}
+        router = self.provider == "openrouter"       # it wants JSON, the others a form with a file
+        if router:
+            ask["input_audio"] = {"data": base64.b64encode(body.getvalue()).decode(), "format": "wav"}
+            if names:
+                ask["keyterms"] = list(names)
+        import httpx
+        for attempt in range(6):
+            try:
+                r = self.http.post(self.url + "/audio/transcriptions",
+                                   **({"json": ask} if router else {"data": ask, "files": {"file": ("speech.wav", body.getvalue(), "audio/wav")}}))
+            except (httpx.ReadError, httpx.WriteError, httpx.RemoteProtocolError) as e:      # an old connection that was closed meanwhile
+                self.problem = type(e).__name__
+                continue
+            except Exception as e:  # noqa: BLE001 - offline, or too slow
+                self.problem = type(e).__name__
+                return None
+            if r.status_code == 200:
+                self.problem = ""
+                return re.sub(r"\s+", " ", re.sub(r"[\[(][^\])]*[\])]", " ", r.json().get("text") or "")).strip()   # without "[laughs]"
+            self.problem = f"{r.status_code} {_reason(r.text)[:200]}"
+            if r.status_code in (402, 429) and "in-flight" in r.text:
+                time.sleep(0.4 + 0.3 * attempt)      # little credit is left and the model's request is still running
+            elif r.status_code in (400, 422) and "keyterms" in ask:
+                del ask["keyterms"]
+            elif r.status_code in (400, 422) and "language" in ask:
+                del ask["language"]
+            else:
+                return None
+        return None
 
 
-def live_from_settings() -> Live | None:
-    provider, _, model = CONFIG.get("ZERODIVE_STT", "").partition(":")
-    key = CONFIG.get("OPENROUTER_API_KEY", "")
-    return Live(model, key) if provider == "openrouter" and model and key else None
+def service(spec: str) -> Live | Careful | None:
+    """'openrouter:mistralai/voxtral-small-transcribe-3-1'. None without a model or its key."""
+    provider, _, model = spec.partition(":")
+    if not model or provider not in TITLES or not CONFIG.get(provider_of(provider).key):
+        return None
+    return Live(model, CONFIG["OPENROUTER_API_KEY"]) if listens_live(spec) else Careful(model, provider)
 
 
-class Transcriber:
-    def __init__(self):
-        import onnx_asr
-        import onnxruntime as ort
-        from huggingface_hub import snapshot_download
-        path = snapshot_download(ASR[0], revision=ASR[1], local_files_only=True, allow_patterns=ASR_FILES)
-        options = ort.SessionOptions()
-        options.intra_op_num_threads = max(2, min(8, (os.cpu_count() or 4) // 3))
-        self.net = onnx_asr.load_model("nemo-parakeet-tdt-0.6b-v2", path, quantization="int8", sess_options=options,
-                                       providers=["CPUExecutionProvider"])
-        self(np.zeros(RATE, "float32"))  # the first run is slow; do it before anyone speaks
+def services(spec: str = "") -> dict:
+    """What the ear needs, for this model, for the one chosen in the window, or for what .env says."""
+    chosen = spec or EARS.get("model", "")
+    first = service(chosen or CONFIG.get("ZERODIVE_STT", ""))
+    found = {"live": first if isinstance(first, Live) else None, "careful": first if isinstance(first, Careful) else None, "backup": None}
+    if not chosen:                       # a service chosen in the window is the only one that hears anything
+        final, backup = (service(CONFIG.get(name, "")) for name in ("ZERODIVE_STT_FINAL", "ZERODIVE_STT_BACKUP"))
+        found.update(careful=final or found["careful"], backup=backup)
+    return found
 
-    def __call__(self, sound: np.ndarray, names: list[str] = (), quick: bool = False) -> str:
-        return str(self.net.recognize(sound, sample_rate=RATE)).strip()
+
+class Sentence:
+    """What the user said. It stays open while its exact words are on their way, and while the user talks on after a pause."""
+
+    def __init__(self, sound: np.ndarray, draft: str):
+        self.sound, self.draft = sound, draft
+        self.text: str | None = None
+        self.talking = self.taken = False
+        self.version = 0
+        self.wanted = [True]             # turns False when the request for these words is out of date
+        self.ended = time.perf_counter()
+        self._lock = threading.Condition()
+
+    def go_on(self) -> bool:
+        """The user speaks again. False when somebody already works with the words: then it is a new sentence."""
+        with self._lock:
+            self.talking = not self.taken
+            return self.talking
+
+    def settle(self) -> None:
+        """It was only a cough."""
+        with self._lock:
+            self.talking, self.ended = False, time.perf_counter()
+            self._lock.notify_all()
+
+    def more(self, sound: np.ndarray, draft: str) -> int:
+        """The user said more, so everything is written down again, in one piece."""
+        with self._lock:
+            self.sound, self.draft, self.text = sound, draft, None
+            self.talking, self.ended = False, time.perf_counter()
+            self.version += 1
+            return self.version
+
+    def write(self, version: int, text: str) -> None:
+        with self._lock:
+            if version == self.version:
+                self.text = text
+                self._lock.notify_all()
+
+    def take(self, seconds: float = 30, quiet: float = 0) -> str:
+        """The exact words, as soon as they are there and the user was silent for `quiet` seconds, longer when the
+        sentence cannot be over yet. After this, more words are a new sentence."""
+        end = time.perf_counter() + seconds
+        with self._lock:
+            while (now := time.perf_counter()) < end:
+                if self.text is None or self.talking:
+                    self._lock.wait(end - now)
+                    continue
+                rest = self.ended + (max(quiet, 2.0) if unfinished(self.text) else quiet) - now
+                if rest <= 0:
+                    break
+                self._lock.wait(rest)
+            self.taken = True
+            return self.draft if self.text is None else self.text
 
 
 class Ear:
@@ -434,18 +526,32 @@ class Ear:
     """
 
     START, KEEP = 0.4, 0.3       # how sure the detector must be to begin, and to go on
-    QUIET = 0.60                 # seconds of silence that end a sentence
+    QUIET = 0.75                 # seconds of silence that end a sentence. Shorter ones cut sentences at a pause for breath
     PAUSE = 1.40                 # the same, when the words so far cannot be the whole sentence ("open the ...")
-    EARLY = 0.25                 # start writing it down this early, so the text is ready when the silence is up
+    EARLY = 0.45                 # start writing it down this early, so the text is ready when the silence is up
     LEAD, LONGEST, SHORTEST = 0.50, 25.0, 0.20
+    JOIN = 2.0                   # speaking on this soon after a sentence makes it longer, unless ZeroDive already acts on it
 
-    def __init__(self, heard, partial=lambda text: None, transcriber=None, names=lambda: [], live: Live | None = None, public=None):
+    def __init__(self, heard, partial=lambda text: None, live: Live | None = None, public=None, careful: Careful | None = None,
+                 backup: Careful | None = None):
+        """heard(words so far, over, sentence) comes first. sentence.take() waits for the exact words: those of `careful`
+        when there is one, otherwise the live ones, or those of `backup` when the live service did not answer."""
         self.heard, self.partial = heard, partial
-        self.gate, self.write = SpeechGate(), transcriber or (Backup() if live else best_transcriber())
+        self.careful, self.public = careful or (None if live else backup), public or (lambda: [])
+        self.backup = backup
+        if not live and not self.careful:
+            raise ValueError("no transcription model is set up. Right-click the bar to choose one")
+        self.started = lambda: None      # somebody begins to speak
+        self.trouble = lambda problem: None       # nobody could write down what was said
+        self.wrote = lambda **entry: None         # who wrote down what, for the log
+        self._last: Sentence | None = None    # the sentence before this one
+        self._goes_on: Sentence | None = None  # the sentence that is being continued
+        self._pool = ThreadPoolExecutor(8)
+        self._exact: tuple = (0, 0, None, [True])     # the same sound, already on its way to be written down
+        self.gate = SpeechGate()
         self.live = live
         if live:
             live.names, live.changed = public or (lambda: []), self._words
-        self.names = names           # words to expect: open windows, apps, buttons just read
         self._more: tuple = (0, 0)   # the sentence that still sounds unfinished
         self.saying = ""             # what ZeroDive itself is saying aloud
         self.said_until = 0.0        # when it stopped
@@ -458,7 +564,6 @@ class Ear:
         self._blocks: queue.Queue = queue.Queue()
         self._stream = None
         self._jobs: queue.Queue = queue.Queue()
-        self._partial_busy = False
         self._reset()
         threading.Thread(target=self._listen, daemon=True).start()
         threading.Thread(target=self._write_down, daemon=True).start()
@@ -486,6 +591,11 @@ class Ear:
         if self.live:
             self.live.want(False)
         self._blocks.put(None)  # forget a half-spoken sentence
+
+    def retire(self) -> None:
+        """Another ear takes over. What was said already is still written down."""
+        self.close()
+        self._blocks.put(False)
 
     def _words(self, line: Line, text: str, final: bool) -> None:
         """From the live service."""
@@ -520,8 +630,10 @@ class Ear:
         self._sent = 0               # blocks that the live service has
         self._over = ""              # what ZeroDive was saying during this sentence
         self._ticket = getattr(self, "_ticket", 0) + 1
-        self._shown_at = 0
         self._line = None
+        if self._goes_on:
+            self._goes_on.settle()       # nothing was added to it
+            self._goes_on = None
 
     def _drop_line(self) -> None:
         if self.live and self._line:
@@ -536,6 +648,9 @@ class Ear:
         per = BLOCK / RATE
         while True:
             block = self._blocks.get()
+            if block is False:
+                self._jobs.put(None)
+                return
             if block is None:
                 self._drop_line()
                 self._reset()
@@ -546,13 +661,19 @@ class Ear:
             sure = self.gate(block)
             if self.saying and self._louder(loud):
                 self.interrupted()
-                if self.live and self._sound:
+                if self.live and self._sound and (self.live.ready() or not (self.careful or self.backup)):
                     self._split()
             if not self._sound:
                 self._lead.append(block)
                 if sure >= self.START:
                     self._sound, self._voiced, self._silent = list(self._lead), 1, 0
                     self.last_voice = time.perf_counter()
+                    self.started()
+                    if service := self.careful or (self.backup if not self.live.ready() else None):
+                        self._pool.submit(service.warm)
+                    last = self._last
+                    if last and not self.saying and self.last_voice - last.ended < self.JOIN and len(last.sound) < self.LONGEST * RATE and last.go_on():
+                        self._goes_on = last
                     if self.live:
                         self._line = self.live.begin()
                         self._stream_on()
@@ -563,6 +684,8 @@ class Ear:
             if self.live and (self._early_at < 0 or sure >= self.KEEP):
                 self._stream_on()
             if sure >= self.KEEP:
+                if self._early_at >= 0:
+                    self._exact[3][0] = False        # there is more to come, so that request is out of date
                 self._voiced += 1
                 self._silent = 0
                 self._early_at = -1
@@ -577,48 +700,101 @@ class Ear:
                 continue
             if quiet >= self.EARLY and self._early_at < 0:
                 self._early_at = length
+                if self.careful:
+                    sound = np.concatenate(self._sound)
+                    if self._goes_on:
+                        sound = np.concatenate([self._goes_on.sound, sound])
+                    wanted = [True]
+                    self._exact = (self._ticket, length, self._pool.submit(self.careful, sound, self._terms(), lambda: wanted[0]), wanted)
                 if self.live:
                     self.live.pause(self._line)
-                else:
-                    self._jobs.put(("early", self._ticket, length, np.concatenate(self._sound), "", None))
             enough = self.PAUSE if self._more == (self._ticket, self._early_at) else self.QUIET
             if quiet >= enough or length * per >= self.LONGEST:
                 if self.live and self._early_at < 0:
                     self.live.pause(self._line)
-                sound = None if self._early_at > 0 and quiet >= enough and not self.live else np.concatenate(self._sound)
-                self._jobs.put(("final", self._ticket, self._early_at, sound, self._over, self._line))
-                self._reset()
-            elif not self.live and length - self._shown_at >= 14 and not self._partial_busy and quiet < self.EARLY:
-                self._shown_at, self._partial_busy = length, True
-                self._jobs.put(("partial", self._ticket, length, np.concatenate(self._sound), "", None))
+                self._finish()
+
+    def _terms(self) -> list[str]:
+        """A few names to expect, in letters that every service accepts."""
+        names = (re.sub(r"[^\w .'-]|_", " ", n).strip() for n in self.public()[:40])
+        return list(dict.fromkeys(n for n in names if 2 < len(n) <= 40))
+
+    def _finish(self) -> None:
+        """The sentence seems to be over. Its exact words are on their way; until somebody uses them, the user can still add to it."""
+        sound, before, over = np.concatenate(self._sound), self._goes_on, self._over
+        ready = self._exact[:2] == (self._ticket, self._early_at)
+        if before:
+            sound = np.concatenate([before.sound, sound])
+            before.wanted[0] = False
+            sentence, version = before, before.more(sound, before.draft)
+        else:
+            sentence, version = Sentence(sound, ""), 0
+        self._goes_on, self._last = None, sentence
+        sentence.wanted = wanted = self._exact[3] if ready else [True]
+        exact = self._exact[2] if ready else self._pool.submit(self.careful, sound, self._terms(), lambda: wanted[0]) if self.careful else None
+        self._jobs.put(("exact", over, self._line, sentence, version, exact))
+        self._reset()
+
+    def _exactly(self, sentence: Sentence, version: int, exact: Future, over: str, draft: str) -> None:
+        """Wait for the careful service, or the second try. When there is no answer, the words that were shown live have to do."""
+        text = exact.result()
+        text, by, problem = text if isinstance(text, tuple) else (text, self.careful.model, self.careful.problem)
+        if version != sentence.version:
+            return                       # the user said more meanwhile
+        problem = problem if text is None else ""
+        final = draft if text is None else without_echo(text, over)
+        self.wrote(by=by if text is not None else "live draft", text=final, draft=draft,
+                   seconds=round(time.perf_counter() - sentence.ended + self.QUIET, 2), **({"problem": problem} if problem else {}))
+        if text is None and not draft:
+            self.trouble(problem)
+        sentence.write(version, "" if plain(final) in PHANTOMS else final)
+
+    def _once_more(self, sound: np.ndarray, wanted) -> tuple[str | None, str, str]:
+        """The live service lost this sentence, mostly because its connection broke. Say it again on a new one, or ask the backup."""
+        if self.live.ready(6) and wanted():          # a new connection takes about 3 seconds
+            line = self.live.begin()
+            self.live.feed(line, [sound[i:i + 1600] for i in range(0, len(sound), 1600)])
+            self.live.pause(line)
+            text = self.live.result(line, 5)
+            if text is not None:
+                return text, self.live.model, ""
+        text = self.backup(sound, self._terms(), wanted) if self.backup and wanted() else None
+        return text, self.backup.model if self.backup else "", self.backup.problem if self.backup else self.live.problem
 
     def _write_down(self) -> None:
-        early: tuple = (0, 0, "")
         while True:
-            kind, ticket, length, sound, over, line = self._jobs.get()
+            job = self._jobs.get()
+            if job is None:
+                if self.live:
+                    self.live.retire()
+                return
+            kind, over, line, *more = job
             try:
-                if kind == "final":
-                    text = self.live.result(line) if line else early[2] if sound is None and early[:2] == (ticket, length) else None
-                    if text is None and sound is not None:
-                        text = self.write(sound, self.names())
-                    text = without_echo(text or "", over)
-                    if text and plain(text) not in PHANTOMS:
-                        self.heard(text, bool(over))
-                    elif not self._sound:
-                        self.partial("")
+                # Without a connection, do not wait for it when the careful service writes the words down anyway.
+                draft = self.live.result(line, 2.5 if self.live.ready() or not (self.careful or self.backup) else 0) if line else None
+                said = without_echo(draft or "", over)
+                if kind == "exact":
+                    sentence, version, exact = more
+                    sentence.draft = joined([sentence.draft, said]) if version else said
+                    if exact is None and draft is None:
+                        exact = self._pool.submit(self._once_more, sentence.sound, lambda s=sentence, v=version: s.version == v)
+                    if exact:
+                        self._pool.submit(self._exactly, sentence, version, exact, over, sentence.draft)
+                    else:
+                        self.wrote(by=self.live.model, text=sentence.draft, seconds=round(time.perf_counter() - sentence.ended + self.QUIET, 2))
+                        sentence.write(version, "" if plain(sentence.draft) in PHANTOMS else sentence.draft)
+                    if not version:
+                        self.heard(said, bool(over), sentence)
                     continue
-                text = self.write(sound, self.names(), quick=kind == "partial")
-                if kind == "early":
-                    early = (ticket, length, text)
-                    if unfinished(text):
-                        self._more = (ticket, length)
-                if text and ticket == self._ticket:
-                    self._so_far(text)
+                self.wrote(by="live", text=said)
+                if draft is None:
+                    self.trouble(self.live.problem)
+                if said and plain(said) not in PHANTOMS:
+                    self.heard(said, bool(over))
+                elif not self._sound:
+                    self.partial("")
             except Exception as e:  # noqa: BLE001 - one bad sentence must not end the listening
                 print("could not write down the speech:", type(e).__name__, e)
-            finally:
-                if kind == "partial":
-                    self._partial_busy = False
 
     def _louder(self, loud: float) -> bool:
         """Clearly louder than ZeroDive's own voice in the microphone: somebody talks over it, so it should be quiet."""
@@ -633,7 +809,8 @@ class Ear:
     def _split(self) -> None:
         """ZeroDive's words end here and the user's begin. In one piece, the service would write down only one voice."""
         self.live.pause(self._line)
-        self._jobs.put(("final", self._ticket, -1, np.concatenate(self._sound), self.saying or self._last_said, self._line))
+        self._goes_on = None
+        self._jobs.put(("final", self.saying or self._last_said, self._line))
         recent, over = self._sound[-12:], self.saying or self._last_said
         self._reset()
         self._sound, self._voiced, self._over = recent, 6, over

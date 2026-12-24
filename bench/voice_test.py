@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import statistics
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -13,7 +14,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from zerodive import models  # noqa: E402
-from zerodive.voice import RATE, Ear, live_from_settings, plain  # noqa: E402
+from zerodive.voice import RATE, Ear, plain, services  # noqa: E402
 
 LINES = ["Open calculator.", "Which button should I click to save this file?", "What is forty seven times twelve?",
          "Click the second one.", "Scroll down a little.", "Show me where the settings are.", "Stop.",
@@ -42,15 +43,25 @@ def words(text: str) -> str:
 if __name__ == "__main__":
     got: list[tuple[float, str]] = []
     t = time.perf_counter()
-    live = None
-    if "--live" in sys.argv:             # the online service from .env, fed the same synthetic voices
-        models.load_env()
-        live = live_from_settings()
-        LINES += ["Can you minimize Claude Code?", "Where is MiniMax Code?", "Close Brave.", "Minimize all the screens."]
-    ear = Ear(lambda s, over: got.append((time.perf_counter(), s)), live=live, public=lambda: ["ZeroDive", "Claude Code", "MiniMax Code", "Brave", "Notepad"])
+    models.load_env()
+    found = services()                   # the online service in use hears synthetic voices
+    live, careful = found["live"], found["careful"]
+    LINES += ["Can you minimize Claude Code?", "Where is MiniMax Code?", "Close Brave.", "Minimize all the screens."]
+
+    def heard(text, over, sentence=None):       # like the app: the exact words, as soon as they are there
+        def wait():
+            exact = sentence.take() if sentence else text
+            if exact:
+                got.append((time.perf_counter(), exact))
+        threading.Thread(target=wait).start()
+    if careful and (problem := careful.check()):
+        raise SystemExit(f"{careful.model} does not answer, so there is nothing to test: {problem}")
+    ear = Ear(heard, public=lambda: ["ZeroDive", "Claude Code", "MiniMax Code", "Brave", "Notepad"], **found)
     if live:
         live.want(True)
         print("connected:", live.ready(20), live.model, live.problem)
+        if not live.ready():
+            raise SystemExit("the live service does not answer, so there is nothing to test")
     print(f"voice loaded in {time.perf_counter() - t:.1f} s")
     rnd, right, waits, wrong = np.random.default_rng(1), 0, [], []
     hiss = lambda n: rnd.normal(0, 0.004, n).astype("float32")  # a quiet room is never silent
@@ -62,6 +73,8 @@ if __name__ == "__main__":
         ear.feed(sound * 0.5 + hiss(len(sound)))
         end = time.perf_counter()
         ear.feed(hiss(int(RATE * 1.3)))
+        while careful and len(got) == before and time.perf_counter() - end < 6:
+            time.sleep(0.05)
         heard = " / ".join(s for _, s in got[before:])
         if len(got) > before:
             waits.append(got[before][0] - end)
@@ -108,13 +121,15 @@ if __name__ == "__main__":
         ear.zerodive_says("")
         ear.feed(hiss(RATE * 2))
         print("the user talks over ZeroDive:", [s for _, s in got[before:]], "| before the filter:", raw)
+        log = []
+        ear.wrote, ear.trouble = lambda **e: log.append(e), lambda problem: log.append({"told the user": problem})
         for ws in list(live._born):
             ws.close()                 # as if the connection broke just before speaking
         before, t = len(got), time.perf_counter()
-        ear.feed(np.concatenate([speak("Close Brave.", 1) * 0.5, hiss(RATE)]))
+        ear.feed(np.concatenate([speak("Close Brave.", 1) * 0.5, hiss(RATE * 2)]))
         while len(got) == before and time.perf_counter() - t < 25:
             time.sleep(0.05)
-        print("after a broken connection:", [s for _, s in got[before:]], f"{time.perf_counter() - t:.1f} s; {live.problem}; PC model used: {ear.write.net is not None}")
+        print("after a broken connection:", [s for _, s in got[before:]], f"{time.perf_counter() - t:.1f} s; {log}")
     print(f"exact sentences {right}/{len(LINES)}; from the end of speech to text: median {statistics.median(waits) * 1000:.0f} ms, "
           f"slowest {max(waits) * 1000:.0f} ms")
     for a, b in wrong:
@@ -124,4 +139,5 @@ if __name__ == "__main__":
     knock = hiss(RATE)
     knock[4000:4200] += 0.8
     ear.feed(knock)
-    print("noise and a knock ignored:", len(got) == before)
+    time.sleep(1)
+    print("noise and a knock ignored:", len(got) == before, [s for _, s in got[before:]])

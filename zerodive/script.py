@@ -4,15 +4,16 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-VERBS = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "wait",
-         "expect", "mark", "draw", "write", "erase", "look", "say", "ask", "done"}
+VERBS = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "turn", "hover", "wait",
+         "expect", "mark", "draw", "write", "erase", "look", "goal", "say", "ask", "done"}
 ALIASES = {"dblclick": "doubleclick", "double_click": "doubleclick", "right_click": "rightclick", "key": "press",
            "hotkey": "press", "launch": "open", "activate": "focus", "screenshot": "look", "answer": "done",
            "finish": "done", "point": "mark", "sketch": "draw", "clear": "erase", "minimise": "minimize", "maximise": "maximize", "quit": "close",
-           "exit": "close"}
+           "exit": "close", "move": "hover", "mousemove": "hover"}
 _TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|#(\d+)|(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)|(=+|[^\s"#=]+|\S)')
 _ROLES = {"button", "checkbox", "combobox", "edit", "link", "listitem", "menuitem", "radio", "slider", "spinner",
-          "tab", "treeitem", "cell", "document", "text", "image", "header", "seen"}
+          "tab", "treeitem", "cell", "document", "text", "image", "header", "seen", "taskbar", "minimize", "maximize", "close"}
+_PLACES = re.compile(r"\b(?:(top|bottom|upper|lower)[\s-]*(left|right)|(top|bottom|left|right|middle|cent(?:er|re)|lowest|highest|upper|lower)|(task[\s-]?bar))\b", re.I)
 
 
 SHAPES = {"circle": "circle", "loop": "circle", "ellipse": "circle", "oval": "circle", "ring": "circle", "box": "box", "rectangle": "box",
@@ -34,13 +35,16 @@ class Target:
     name: str | None = None
     role: str | None = None
     point: tuple[float, float] | None = None
+    near: str = ""                       # which of several with that name: the one next to these words
 
     def __str__(self) -> str:
         if self.id is not None:
             return f"#{self.id}"
+        if self.role == "dot":
+            return f"{self.name} dot {self.point[0]:g},{self.point[1]:g}"
         if self.point:
             return f"{self.point[0]:g},{self.point[1]:g}"
-        return (f"{self.role} " if self.role else "") + f'"{self.name}"'
+        return (f"{self.role} " if self.role else "") + f'"{self.name}"' + (f' by "{self.near}"' if self.near else "")
 
 
 @dataclass(frozen=True)
@@ -56,6 +60,16 @@ class Action:
     colour: str = ""
     size: float = 1.0
     points: tuple = field(default=())
+
+
+def place_named(words: str) -> str:
+    """"the bottom left corner" is "bottom left". Empty when it names no place on the screen."""
+    m = _PLACES.search(words)
+    if not m:
+        return ""
+    same = {"upper": "top", "highest": "top", "lower": "bottom", "lowest": "bottom", "center": "middle", "centre": "middle"}
+    name = lambda word: same.get(word.lower(), word.lower())
+    return "taskbar" if m[4] else f"{name(m[1])} {name(m[2])}" if m[1] else name(m[3])
 
 
 def _unescape(s: str) -> str:
@@ -82,12 +96,24 @@ def _target(tokens: list, verb: str) -> Target:
     while tokens and tokens[0][0] == "word" and tokens[0][1].lower() in ("on", "in", "into", "at", "the", "to", "->"):
         tokens.pop(0)
     role = None
+    # orange dot 370,605: the nearest small thing of that colour
+    if len(tokens) > 2 and tokens[0][0] == "word" and tokens[0][1].lower() in COLOURS and tokens[1][0] == "word" and tokens[1][1].lower() in ("dot", "pin", "marker"):
+        near = next((t for t in tokens[2:] if t[0] == "point"), None)
+        if near is None:
+            raise BadLine("a dot needs a position near it, such as orange dot 370,605")
+        colour = tokens[0][1].lower()
+        del tokens[:tokens.index(near) + 1]
+        return Target(name=colour, role="dot", point=near[1])
     if len(tokens) > 1 and tokens[0][0] == "word" and tokens[0][1].lower() in _ROLES and tokens[1][0] == "str":
         role = tokens.pop(0)[1].lower()
     if not tokens or tokens[0][0] == "word":
         raise BadLine(f'{verb} needs a target such as #4, "Save" or 640,360')
     kind, value = tokens.pop(0)
-    return Target(id=value) if kind == "id" else Target(point=value) if kind == "point" else Target(name=value, role=role)
+    near = ""
+    if kind == "str" and len(tokens) > 1 and tokens[0][0] == "word" and tokens[0][1].lower() in ("by", "near", "beside", "for") and tokens[1][0] == "str":
+        near = tokens[1][1]                  # click "Add to cart" by "Oat milk"
+        del tokens[:2]
+    return Target(id=value) if kind == "id" else Target(point=value) if kind == "point" else Target(name=value, role=role, near=near)
 
 
 def _drawing(verb: str, rest: str, raw: str) -> Action:
@@ -151,17 +177,31 @@ def parse(line: str) -> Action | None:
         return _drawing(verb, rest, raw)
     tokens = _tokens(rest)
 
-    if verb in ("say", "ask", "done", "open", "focus"):
+    if verb in ("goal", "say", "ask", "done", "open", "focus"):
         words = tokens[0][1] if len(tokens) == 1 and tokens[0][0] == "str" else rest.strip().strip('"')
         if verb != "done" and not words:
             raise BadLine(f"{verb} needs text")
         return Action(verb, text=str(words), raw=raw)
     if verb in ("close", "minimize", "maximize"):  # close "Brave" | close | minimize all
+        tab = re.match(r"(?:(?:the|this|current)\s+)?tab\b\s*(.*)$", rest.strip(), re.I)
+        if tab and verb == "close":            # close tab | close tab "YouTube"
+            return Action(verb, text=tab[1].strip().strip('"'), words=("tab",), raw=raw)
         words = str(tokens[0][1]) if tokens and tokens[0][0] == "str" else rest.strip().strip('"')
         words = re.sub(r"^window\s+", "", words)
         return Action(verb, text="" if words.lower() in ("it", "this", "that", "window", "this window") else words, raw=raw)
     if verb in ("look", "erase"):
         return Action(verb, raw=raw)
+    if verb == "hover":                      # hover taskbar | hover bottom left | hover left 200 | hover #4 slowly
+        slow = 1 if any(t[0] == "word" and t[1].lower() in ("slow", "slowly") for t in tokens) else 0
+        tokens = [t for t in tokens if not (t[0] == "word" and t[1].lower() in ("slow", "slowly"))]
+        bare = bool(tokens) and all(t[0] == "word" for t in tokens)
+        place = place_named(rest) if bare or len(tokens) == 1 and tokens[0][0] == "str" and _PLACES.fullmatch(tokens[0][1].strip()) else ""
+        number = next((int(t[1]) for t in tokens if t[0] == "word" and t[1].isdigit()), 0) if bare else 0
+        if number and place in ("left", "right", "top", "bottom", "") and (m := re.search(r"\b(left|right|up|down)\b", rest, re.I)):
+            return Action(verb, target=Target(name=m[1].lower(), role="by"), amount=number, raw=raw)
+        if place:
+            return Action(verb, target=Target(name=place, role="place"), amount=slow, raw=raw)
+        return Action(verb, target=_target(tokens, verb), amount=slow, raw=raw)
     if verb in ("click", "doubleclick", "rightclick"):
         return Action(verb, target=_target(tokens, verb), raw=raw)
     if verb == "type":
@@ -198,12 +238,21 @@ def parse(line: str) -> Action | None:
         rest_tokens = [t for t in tokens if t[0] in ("id", "point", "str")]
         return Action(verb, target=_target(rest_tokens, verb) if rest_tokens else None, text=direction,
                       amount=max(1, min(number, 50)), raw=raw)
+    if verb == "turn":                       # turn east 2 | turn the globe west
+        words = [t[1].lower() for t in tokens if t[0] == "word"]
+        same = {"right": "east", "left": "west", "up": "north", "down": "south"}
+        direction = next((same.get(x, x) for x in words if x in same or x in same.values()), None)
+        if not direction:
+            raise BadLine("turn needs east, west, north or south")
+        number = next((int(x) for x in words if x.isdigit()), 1)
+        return Action(verb, text=direction, amount=max(1, min(number, 8)), raw=raw)
     if verb == "drag":
         first = _target(tokens, verb)
         return Action(verb, target=first, target2=_target(tokens, verb), raw=raw)
     if verb == "wait":
         if tokens and tokens[0][0] == "str":
-            return Action(verb, text=tokens[0][1], raw=raw)
+            longest = next((int(t[1]) for t in tokens[1:] if t[0] == "word" and t[1].isdigit()), 0)   # wait "Finished" 30
+            return Action(verb, text=tokens[0][1], amount=min(longest, 120), raw=raw)
         number = re.search(r"\d+(?:\.\d+)?", rest)
         value = float(number.group()) if number else 500
         ms = value * 1000 if value <= 20 and "ms" not in rest else value
@@ -225,4 +274,7 @@ def parse(line: str) -> Action | None:
     value = next((t[1] for t in tokens if t[0] == "str"), None)
     if value is None:
         raise BadLine('expect needs quoted text, such as expect "Saved"')
+    quoted = [t[1] for t in tokens if t[0] == "str"]
+    if len(quoted) > 1:                          # expect "Review" by "Thursday"
+        return Action(verb, target=Target(name=quoted[1]), text=value, words=("beside",), raw=raw)
     return Action(verb, text=value, words=("text",), raw=raw)

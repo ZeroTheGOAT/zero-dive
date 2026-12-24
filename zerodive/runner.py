@@ -9,9 +9,12 @@ import threading
 import time
 from dataclasses import dataclass
 
+import numpy as np
+
 from . import win32
-from .eyes import ACTIONABLE, Control, Eyes, Scene, changed_fraction
-from .hands import Hands, InputBlocked
+from .allow import EVERY_TIME, Allowed, kinds
+from .eyes import ACTIONABLE, Control, Eyes, Scene, changed_fraction, labels, nearest_dot
+from .hands import Hands, InputBlocked, Interrupted
 from .overlay import Drawing, Overlay, edge_point
 from .script import Action, Target
 
@@ -21,10 +24,16 @@ class Result:
     status: str   # ok: proven | weak: something moved, unproven | fail: did not work | denied: user said no
     note: str = ""
     ms: float = 0.0
+    proves: bool = False    # the runner saw the outcome itself, so no second look is needed
+    taken: bool = False     # not done or not finished, because the user took the mouse or keyboard
 
     @property
     def go_on(self) -> bool:
         return self.status in ("ok", "weak")
+
+
+# A corner button: what it may be called, and how a window answers when asked what is at that place.
+_CORNER = {"minimize": (("minimize", "minimise"), 8), "maximize": (("maximize", "maximise", "restore"), 9), "close": (("close",), 20)}
 
 
 class Miss(Exception):
@@ -50,6 +59,11 @@ class View:
 
 def norm(s: str) -> str:
     return re.sub(r"(?<=\d),(?=\d{3})", "", re.sub(r"\s+", " ", s.replace("&", "").replace("…", "").replace("...", "")).strip().casefold())  # 1,639 is 1639
+
+
+def _timeless(s: str) -> str:
+    """The name of a button that counts down, such as "Next round 15s", without the time."""
+    return re.sub(r"\b\d+\s?(?:s|secs?|seconds?)\b|\b\d{1,2}:\d{2}\b", "<time>", norm(s))
 
 
 def _flat(s: str) -> str:
@@ -121,7 +135,9 @@ class Apps:
                 continue
             ranked.append((rank, len(have), title, app_id))
         if not ranked:
-            return None
+            short = re.sub(r" (?:code|app|application|desktop|browser)$", "", want)      # "Claude Code" lives in the app called Claude
+            exact = next(((t, i) for t, i in self._apps.items() if norm(t) == short), None) if short != want else None
+            return exact
         best = min(ranked)
         return best[2], best[3]
 
@@ -133,6 +149,25 @@ class Picture:
         self.screen, self.rect = screen, rect
         self.near = (spot[0] - 60, spot[1] - 40, spot[0] + 60, spot[1] + 40) if spot else None
         self.wide, self.close = self._take()
+        self.full = screen.crop(rect)[0].copy()
+
+    def detail(self, wait) -> tuple[int, int] | None:
+        """Where something small changed for good, such as one word that is bold now. Not a blinking cursor, nor what moves by itself."""
+        now = self.screen.crop(self.rect)[0].copy()
+        wait(0.12)
+        later = self.screen.crop(self.rect)[0]
+        if not self.full.shape == now.shape == later.shape:
+            return None
+        ys, xs = np.nonzero(np.abs(self.full.astype("int16") - now).max(axis=2) > 24)
+        if len(xs) and len(xs) < 200_000:
+            my, mx = np.nonzero(np.abs(later.astype("int16") - now).max(axis=2) > 24)
+            restless = set(zip((my // 24).tolist(), (mx // 24).tolist()))
+            calm = np.array([k not in restless for k in zip((ys // 24).tolist(), (xs // 24).tolist())], bool)
+            ys, xs = ys[calm], xs[calm]
+        if len(xs) < 20 or xs.max() - xs.min() < 4:
+            return None
+        n = len(xs) // 2                     # a real spot in the middle of the change
+        return int(xs[n]) + max(self.rect[0], 0), int(ys[n]) + max(self.rect[1], 0)
 
     def _take(self):
         wide = self.screen.thumb(self.rect)
@@ -162,6 +197,7 @@ class Mark:
 
 
 class Runner:
+    STILL = 2.5      # a screen without any movement for this long is not loading any more
     REACT = 0.7      # how long an app gets to show a reaction
     FIND = 4.0       # how long to wait for a control to appear
 
@@ -171,8 +207,10 @@ class Runner:
         self.overlay = overlay
         self.locate = None               # asks the model where something is in the picture of the window
         self.task = ""                   # what the user asked, to catch mix-ups
+        self.hurry = False               # a clock is running in a game, so long waits lose it
         self.closed = (0, "")            # the window that was just closed: handle, title
         self.refused: set[str] = set()   # what the user said no to during this task
+        self.allowed = Allowed()         # and what they said yes to for longer than once
         self.marks: list[Mark] = []
         self._marked_at = 0.0
         self._drawn = 0                  # how many drawings so far; each gets a number of its own
@@ -192,23 +230,35 @@ class Runner:
     # --- entry ----------------------------------------------------------------------------
     def run(self, action: Action) -> Result:
         start = time.perf_counter()
-        try:
-            self.hands.check()
-            self.hands.regain()
-            if action.verb not in ("expect", "wait", "close"):
-                self.closed = (0, "")
-            result = getattr(self, "do_" + action.verb)(action)
-        except Miss as e:
-            result = Result("fail", str(e))
-        except InputBlocked as e:
-            result = Result("fail", str(e))
+        for again in (True, True, False):
+            sent = self.hands.sent
+            try:
+                self.hands.check()
+                if action.verb not in ("expect", "wait"):
+                    self.hands.give_way()        # the user has the mouse now
+                self.hands.regain()
+                if action.verb not in ("expect", "wait", "close"):
+                    self.closed = (0, "")
+                if self.hands.meddled and action.verb not in ("expect", "wait"):
+                    raise Interrupted()
+                result = getattr(self, "do_" + action.verb)(action)
+            except Interrupted:
+                if again and not self.hands.meddled and self.hands.sent == sent:
+                    continue                     # they only moved the mouse, and nothing had been done yet: start over
+                result = Result("fail", "the user took the mouse or keyboard, so this was not done or not finished", taken=True)
+            except (Miss, InputBlocked) as e:
+                result = Result("fail", str(e))
+            break
+        result.proves = result.proves or result.status == "ok" and action.verb in ("open", "close", "focus", "minimize", "maximize", "hover")
         self._front_pid = win32.pid_of(win32.foreground()) if win32.foreground() else 0
         result.ms = (time.perf_counter() - start) * 1000
         return result
 
     def look(self) -> Scene:
         """Fresh scene for the model. Chromium builds its control tree on first request, so give it a moment."""
+        self.hands.give_way()
         self.hands.regain()
+        self.hands.meddled = False
         scene = self.eyes.scene(1.0)
         end = time.perf_counter() + 1.2
         while (scene.window and scene.window.hwnd not in self._awake
@@ -241,7 +291,19 @@ class Runner:
                 tiers[2 if act else 3].append(c)
         for tier in tiers:
             if tier:
-                return self._collapse(tier)
+                found = self._collapse(tier)
+                if target.near and len(found) > 1:
+                    beside, words = labels(scene.controls), norm(target.near)
+                    whole = re.compile(rf"(?<!\w){re.escape(words)}(?!\w)")
+                    found = [c for c in found if norm(beside.get(c.id, "")) == words] or [c for c in found if whole.search(norm(beside.get(c.id, "")))]
+                return found
+        # "Next round 15s" says 14s by now. Only when there was, and is, just one such button.
+        bare = _timeless(want)
+        if bare != want and self.seen:
+            alike = lambda controls: self._collapse([c for c in controls if c.role in ACTIONABLE and _timeless(c.name) == bare])
+            now = alike(pool)
+            if len(now) == 1 and len(alike(self.seen.controls)) == 1:
+                return now
         return []
 
     @staticmethod
@@ -259,18 +321,23 @@ class Runner:
         old = self.seen.by_id(cid) if self.seen else None
         if old is None:
             raise Miss(f"there is no #{cid} on the list")
-        return self._same_control(scene, old)
+        return self._same_control(scene, old, labels(self.seen.controls).get(cid, ""))
 
     @staticmethod
-    def _same_control(scene: Scene, old: Control) -> Control | None:
+    def _same_control(scene: Scene, old: Control, beside: str = "") -> Control | None:
         if old.key:
             for c in scene.controls:
-                if c.key == old.key and c.role == old.role and (c.name == old.name or not old.name
+                if c.key == old.key and c.role == old.role and (_timeless(c.name) == _timeless(old.name) or not old.name
                                                                 or (c.auto_id and c.auto_id == old.auto_id)):
                     return c
         same = [c for c in scene.controls if (c.role, c.name, c.auto_id) == (old.role, old.name, old.auto_id)]
         if len(same) == 1 and (old.name or old.auto_id):
             return same[0]
+        if len(same) > 1 and beside:         # one of many that look the same, on a page that was drawn again
+            now = labels(scene.controls)
+            same = [c for c in same if now.get(c.id) == beside]
+            if len(same) == 1:
+                return same[0]
         return None
 
     def find(self, target: Target, timeout: float | None = None) -> tuple[Control, Scene]:
@@ -295,9 +362,11 @@ class Runner:
                 if len(found) == 1:
                     control = found[0]
                 elif len(found) > 1:
+                    beside = labels(scene.controls)
                     problem = f"{len(found)} controls match {target}: " + "; ".join(
-                        f"{c.role} \"{c.name[:40]}\" at {c.center[0]},{c.center[1]}" for c in found[:5]) + \
-                        ". Use a #number from a fresh list"
+                        f"{c.role} \"{c.name[:40]}\"" + (f' by "{beside[c.id]}"' if beside.get(c.id) else f" at {c.center[0]},{c.center[1]}") for c in found[:9]) + \
+                        ". Say which one: " + (f'{found[0].role} "{found[0].name[:40]}"' if len({c.role for c in found}) == len(found)
+                                                        else f'"{found[0].name[:40]}" by "the words next to it", or a #number from a fresh list')
                     if time.perf_counter() > end - self.FIND + 0.8:
                         raise Miss(problem)
                 else:
@@ -335,6 +404,25 @@ class Runner:
         if target.role == "seen":
             l, t, r, b = self._seen(target.name)
             return (l + r) // 2, (t + b) // 2, None, self.eyes.scene()
+        if target.role == "place":
+            return *self._screen_place(target.name), None, self.eyes.scene()
+        if target.role == "taskbar":
+            bar = self._taskbar()
+            scene = self.eyes.scene(1.0, hwnd=bar)
+            found = self._match_name(scene, Target(name=target.name))
+            if len(found) != 1:
+                names = [c.name.split("\n")[0][:30] for c in scene.controls if c.role == "button"]
+                raise Miss(f'{len(found) or "no"} buttons on the taskbar match "{target.name}". It has: ' + ", ".join(names[:20]))
+            return *self._clickable(found[0], scene), found[0], self.eyes.scene()
+        if target.role in _CORNER:
+            win = self.window(target.name)
+            spot = win and win32.activate(win.hwnd) and self._corner(win.hwnd, target.role)
+            if not spot:
+                raise Miss(f'no {target.role} button found for "{target.name}"')
+            return *spot, None, self.eyes.scene()
+        if target.role == "dot":
+            x, y = self._dot(target)
+            return x, y, None, self.eyes.scene()
         if target.point:
             if not self.view:
                 raise Miss("no screenshot was shown, so x,y means nothing; use look first")
@@ -350,6 +438,105 @@ class Runner:
         control, scene = self.find(target)
         x, y = self._clickable(control, scene)
         return x, y, control, scene
+
+    def _taskbar(self) -> int:
+        """The taskbar, brought up first when it hides itself: that takes the pointer at the edge of the screen."""
+        bar = win32.user32.FindWindowW("Shell_TrayWnd", None)
+        if not bar:
+            raise Miss("there is no taskbar")
+        wide, high = win32.user32.GetSystemMetrics(0), win32.user32.GetSystemMetrics(1)
+
+        def up() -> bool:
+            l, t, r, b = win32.frame_rect(bar)
+            return l >= -1 and t >= -1 and r <= wide + 1 and b <= high + 1
+
+        if not up():
+            l, t, r, b = win32.frame_rect(bar)
+            edge = min(max((l + r) // 2, 0), wide - 1), min(max((t + b) // 2, 0), high - 1)
+            for _ in range(4):
+                self.hands.glide(*edge)
+                if self._settle(up, 0.4):
+                    break
+                self.hands.move(edge[0] - 3, edge[1])      # it wants to see the pointer move there
+            else:
+                raise Miss("the taskbar is hidden and did not come up; a full-screen program may be keeping it away")
+        return bar
+
+    def _screen_place(self, name: str) -> tuple[int, int]:
+        """The taskbar, or an edge, a corner or the middle of the screen."""
+        if name == "taskbar":
+            bar = self._taskbar()
+            l, t, r, b = win32.frame_rect(bar)
+            x, y = (l + r) // 2, (t + b) // 2
+            taken = [c.rect for c in self.eyes.scene(1.0, hwnd=bar).controls if c.role == "button"]
+            free = [n for n in range(l + 20, r - 20, 10) if not any(c[0] - 8 <= n <= c[2] + 8 for c in taken)]
+            return min(free, key=lambda n: abs(n - x), default=x), y      # not on a button, which would open its preview
+        wide, high = win32.user32.GetSystemMetrics(0), win32.user32.GetSystemMetrics(1)
+        return (0 if "left" in name else wide - 1 if "right" in name else wide // 2,
+                0 if "top" in name else high - 1 if "bottom" in name else high // 2)
+
+    def _corner(self, hwnd: int, which: str) -> tuple[int, int] | None:
+        """The middle of a window's own minimize, maximize or close button, if nothing covers it."""
+        l, t, r, b = win32.frame_rect(hwnd)
+        names, code = _CORNER[which]
+        spots = [c.center for c in self.eyes.scene(hwnd=hwnd).controls
+                 if c.role == "button" and c.enabled and norm(c.name).split(" ")[0] in names
+                 and c.rect[1] < t + 45 and c.rect[0] > r - (90 if which == "close" else 260)]
+        spots = sorted(spots, reverse=True)[:1]
+        if not spots and win32.same_scale(hwnd):     # not on the list, so ask the window itself where they are
+            y = max(t, 0) + 14
+            hits = [x for x in range(r - 4, max(r - 260, l), -6) if win32.hit_test(hwnd, x, y) == code]
+            if hits:
+                spots = [((hits[0] + hits[-1]) // 2, y)]
+        for x, y in spots:
+            root = win32.root_at(x, y)
+            if root == hwnd or win32.pid_of(root) in win32.OWN_PIDS:      # our own bar steps aside for the click
+                return x, y
+        return None
+
+    def _press_corner(self, hwnd: int, which: str) -> bool:
+        """Click it with the mouse, like a person."""
+        if win32.blocks_input(hwnd) or not win32.activate(hwnd):
+            return False
+        spot = self._corner(hwnd, which)
+        if not spot:
+            return False
+        self.hands.glide(*spot)
+        if win32.foreground() != hwnd or self._corner_moved(hwnd, spot):
+            return False
+        self.hands.click(*spot)
+        return True
+
+    @staticmethod
+    def _corner_moved(hwnd: int, spot: tuple[int, int]) -> bool:
+        root = win32.root_at(*spot)
+        return root != hwnd and win32.pid_of(root) not in win32.OWN_PIDS
+
+    def _dot(self, target: Target) -> tuple[int, int]:
+        x, y = self._spot(target.point)
+        scene = self.eyes.scene()
+        img, (l, t, r, b) = self.eyes.screen.crop(scene.window.rect if scene.window else self.view.rect)
+        size = (r - l) * (b - t)
+        skip = [(c.rect[0] - l, c.rect[1] - t, c.rect[2] - l, c.rect[3] - t) for c in scene.controls
+                if (c.role in ACTIONABLE or c.role in ("text", "image")) and c.role != "document"
+                and 24 ** 2 < (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]) < 0.2 * size]
+        found = nearest_dot(img, target.name, (x - l, y - t), skip)
+        if not found:
+            raise Miss(f"there is no {target.name} dot near {target.point[0]:g},{target.point[1]:g}. Turn or zoom until you see one")
+        return found[0] + l, found[1] + t
+
+    def settle(self, seconds: float = 1.5) -> None:
+        """Wait until the picture stands still, such as a map that is flying to a place. Video never does, so not for long."""
+        window = win32.foreground()
+        if not window:
+            return
+        rect, end = win32.frame_rect(window), time.perf_counter() + seconds
+        last, calm = self.eyes.screen.thumb(rect), 0
+        while time.perf_counter() < end and calm < 2:
+            self.hands.sleep(0.12)
+            now = self.eyes.screen.thumb(rect)
+            calm = calm + 1 if changed_fraction(last, now) < 0.01 else 0
+            last = now
 
     def _clickable(self, c: Control, scene: Scene) -> tuple[int, int]:
         """A point on the control that no other window covers."""
@@ -377,12 +564,12 @@ class Runner:
     def _react(self, before: Scene, picture: Picture, act, timeout: float | None = None) -> Result:
         act()
         start = time.perf_counter()
-        old = before.signature()
+        old, still = before.signature(), self._still(before)
         while True:
             self.hands.sleep(0.015)
             self.hands.regain()          # a click by the user must not pass for our own success
             scene = self.eyes.scene()
-            if scene.readable and scene.signature() != old:
+            if scene.readable and scene.signature() != old and self._still(scene) != still:
                 return Result("ok", self._difference(before, scene))
             waited = time.perf_counter() - start
             # The controls normally change within 0.3 s. Past that, a changed picture is all we will get.
@@ -397,7 +584,15 @@ class Runner:
             return Result("weak", f'{f.role} "{f.name[:50]}" took focus, but nothing else changed')
         if picture.changed():
             return Result("weak", "the picture changed, but no control reported a change")
-        return Result("fail", "nothing on screen changed")
+        return self._detail(scene, picture) or Result("fail", "nothing on screen changed. If it was already on or chosen, it is as it should be")
+
+    def _detail(self, scene: Scene, picture: Picture) -> Result | None:
+        spot = picture.detail(self.hands.sleep)
+        if not spot:
+            return None
+        under = [c for c in scene.controls if c.name and c.role != "document" and c.rect[0] <= spot[0] < c.rect[2] and c.rect[1] <= spot[1] < c.rect[3]]
+        small = min(under, key=lambda c: (c.rect[2] - c.rect[0]) * (c.rect[3] - c.rect[1]), default=None)
+        return Result("weak", "it did something: " + (f'{small.role} "{small.name[:40]}" looks different now' if small else "a small part of the picture looks different now"))
 
     @staticmethod
     def _difference(a: Scene, b: Scene) -> str:
@@ -406,23 +601,41 @@ class Runner:
         if a.window and b.window and a.window.title != b.window.title:
             return f'window title is now "{b.window.title[:80]}"'
         old = {(c.role, c.name, c.value, c.state) for c in a.controls}
-        new = [c for c in b.controls if (c.role, c.name, c.value, c.state) not in old and (c.name or c.value)]
+        new = [c for c in b.controls if _timeless(c.name) != "<time>" and (c.role, c.name, c.value, c.state) not in old and (c.name or c.value)]
         if new:
             return "now shows " + ", ".join(
                 f'{c.role} "{(c.name or c.value)[:50]}"' + (f" ({c.state})" if c.state else "") for c in new[:3])
         return "the controls changed"
 
+    @staticmethod
+    def _still(scene: Scene) -> tuple:
+        """The scene without its clocks: a second that passes is not something a click did."""
+        window = (scene.window.hwnd, _timeless(scene.window.title)) if scene.window else None
+        return window, frozenset((c.role, _timeless(c.name), _timeless(c.value), c.state, c.enabled) for c in scene.controls if _timeless(c.name) != "<time>")
+
     def _picture(self, scene: Scene, spot: tuple[int, int] | None = None) -> Picture:
         return Picture(self.eyes.screen, scene.window.rect if scene.window else (0, 0, 10 ** 5, 10 ** 5), spot)
 
     # --- safety ---------------------------------------------------------------------------
-    def _ask(self, question: str, refused: str) -> None:
+    def _ask(self, question: str, refused: str, kinds: set[str] = frozenset()) -> None:
+        """May I? Not again if the user has allowed this kind of thing, in this program, for the whole task."""
+        front = win32.foreground()
+        place = win32.exe_of(win32.pid_of(front)).lower() if front else ""
+        if kinds & {"confirm", "accept"}:                # such a button can be about anything, so it is only for this window
+            place += "|" + win32.title(front)
+        if self.allowed.covers(kinds, place):
+            return
         if refused in self.refused:
             raise Miss("the user has already said no to this. Do what they said instead, without it")
-        front = win32.foreground()
         self.hands.disarm()  # the user clicks to answer
-        allowed = self.confirm(question + "\n\nAllow it?")
-        if allowed is not True:          # words are never a yes
+        allowed = self.confirm(question + ("\n\nAllow it, or for this task?" if kinds and not kinds & EVERY_TIME else "\n\nAllow it?"))
+        if isinstance(allowed, str):
+            allowed = self.allowed.answer(allowed, kinds, place) or allowed      # "yes, and don't ask again"
+        elif allowed is True and self.allowed.lasting:
+            self.allowed.keep(kinds, place)
+        elif not allowed:
+            self.allowed.refuse(kinds)
+        if allowed is not True:          # other words are never a yes
             words = allowed if isinstance(allowed, str) else ""
             if words:
                 self.refused.add(refused)
@@ -435,9 +648,9 @@ class Runner:
 
     def _guard(self, what: str, label: str) -> None:
         if RISKY.search(label):
-            window = win32.title(win32.foreground())
-            self._ask(f'ZeroDive wants to {what} "{label[:80]}"\nin "{window[:80]}"',
-                      f'the user refused: {what} "{label[:60]}"')
+            front = win32.foreground()
+            self._ask(f'ZeroDive wants to {what} "{label[:80]}"\nin "{win32.title(front)[:80]}"',
+                      f'the user refused: {what} "{label[:60]}"', kinds(label, win32.exe_of(win32.pid_of(front)) if front else ""))
 
     def _guard_enter(self, scene: Scene) -> None:
         """Enter can press a button, run a command or send a message, so it gets the same care as a click."""
@@ -449,11 +662,11 @@ class Runner:
             self._guard("press", f.name)
         elif self._is_command_line(scene):
             if not approved:
-                self._ask(f'ZeroDive wants to press Enter\nin "{win.title[:80]}"\nThis can run a command.', "the user refused Enter")
+                self._ask(f'ZeroDive wants to press Enter\nin "{win.title[:80]}"\nThis can run a command.', "the user refused Enter", {"run commands"})
         elif CHATS.search(win.title + " " + win.exe) and (not f or f.role in TEXT_FIELDS) and not (
                 f and re.search(r"search|find|address|url", f.name, re.I)):
             self._ask(f'ZeroDive wants to press Enter\nin "{win.title[:80]}"\nThis may send:\n{(f.value if f else "")[:300]}',
-                      "the user refused to send this")
+                      "the user refused to send this", {"send"})
 
     @staticmethod
     def _is_command_line(scene: Scene) -> bool:
@@ -467,19 +680,24 @@ class Runner:
         self._ready()
         x, y, control, scene = self._place(action.target)
         label = control.name if control else ""
+        want = action.target.name or ""
+        if control and control.role == "text" and action.target.id is None and not action.target.point and len(norm(label)) > 3 * len(norm(want)) + 8:
+            raise Miss(f'"{want}" is not a button here, only a word in the text "{label[:80]}". Do what that text says')
         if button == "left":
             self._guard("click", label)
         spot = (x, y, button, scene.signature())
         if spot == self._last_click:
-            return Result("fail", "already clicked this and nothing changed since; try something else")
+            return Result("fail", "already clicked this and nothing changed since. Either it is already as it should be, or it takes something else")
         self._flash(control, x, y)
-        self.hands.move(x, y)
+        (self.hands.move if self.hurry else self.hands.glide)(x, y)
         self.hands.sleep(0.03)  # let the hover highlight settle so it does not count as proof
         picture = self._picture(scene, (x, y))
         result = self._react(scene, picture, lambda: self.hands.click(x, y, button, count))
         if result.status == "fail" and control and control.role in TEXT_FIELDS and control.focused:
             result = Result("ok", "it already had focus")
         self._last_click = spot if result.status == "fail" else None
+        if action.target.point and action.target.role != "dot" and not control and result.status != "ok":
+            result.note += ". If you meant a small dot or pin there, write its colour: click orange dot x,y"
         self.marks = [m for m in self.marks if not (m.control and m.rect and m.rect[0] - 8 <= x < m.rect[2] + 8 and m.rect[1] - 8 <= y < m.rect[3] + 8)]
         if result.status == "fail" and control and control.role not in REACTIVE:
             # Clicking a game board or a typing area often only gives it the cursor.
@@ -560,8 +778,11 @@ class Runner:
         """What a target covers. A position is just that position, without snapping to a control."""
         if target.role == "seen":
             return None, self._seen(target.name), None
-        if target.name and self.locate and not self._match_name(self.eyes.scene(), target):
+        if target.name and target.role != "dot" and self.locate and not self._match_name(self.eyes.scene(), target):
             return None, self._seen(target.name), None       # not a control, but it may be part of a picture
+        if target.role == "dot":
+            x, y = self._dot(target)
+            return None, (x - 8, y - 8, x + 8, y + 8), None
         if target.point:
             x, y = self._spot(target.point)
             return None, (x, y, x, y), None
@@ -630,6 +851,23 @@ class Runner:
     def do_click(self, a: Action) -> Result:
         return self._click(a)
 
+    def do_hover(self, a: Action) -> Result:
+        """Only move the mouse there."""
+        if a.target.role == "by":
+            x, y = win32.cursor()
+            dx, dy = {"left": (-1, 0), "right": (1, 0), "up": (0, -1), "down": (0, 1)}[a.target.name]
+            l, t, wide, high = win32.virtual_screen()
+            x, y = min(max(x + dx * a.amount, l), l + wide - 1), min(max(y + dy * a.amount, t), t + high - 1)
+            self.hands.glide(x, y)
+            return Result("ok", f"the mouse is at {x},{y} on the screen")
+        x, y, control, _ = self._place(a.target)
+        self.hands.glide(x, y, 2.5 if a.amount else 0.25)
+        if a.target.role == "place":
+            return Result("ok", f"the mouse is {'on the taskbar' if a.target.name == 'taskbar' else 'at the ' + a.target.name + ' of the screen'}")
+        if a.target.role in _CORNER:
+            return Result("ok", f'the mouse is on the {a.target.role} button of "{a.target.name}"')
+        return Result("ok", f'the mouse is on {control.role} "{control.name[:50]}"' if control else "the mouse is there")
+
     def do_doubleclick(self, a: Action) -> Result:
         return self._click(a, count=2)
 
@@ -653,12 +891,14 @@ class Runner:
                         return Result("fail", f'could not put the cursor in "{control.name}"')
                     self.hands.press("ctrl+a")  # a one-line field gets replaced, like retyping it by hand
         before = self.eyes.scene()
+        if not a.target and re.fullmatch(r"https?://\S+\n", a.text) and not (before.focused and before.focused.role in TEXT_FIELDS and before.focused.role != "document"):
+            return self._open_url(a.text.strip())    # no address bar has the cursor, so the page would get the keys
         if before.focused and before.focused.role in NOT_TEXT:
             # Typing now could press that button (a space is a click).
             return Result("fail", f'nothing typed: the cursor is on {before.focused.role} "{before.focused.name[:40]}", not in a text field')
         if self._is_command_line(before):
             self._ask(f'ZeroDive wants to type a command\nin "{before.window.title[:80] if before.window else "?"}"\nIt may run this:\n{a.text[:600]}',
-                      "the user refused typing a command")
+                      "the user refused typing a command", {"run commands"})
             self._command_ok = True
         picture = self._picture(before)
         app = before.window.exe.lower() if before.window else ""
@@ -683,12 +923,14 @@ class Runner:
                 got = f.value if f and not page(f) else ""
                 if want and want in _flat(got):
                     break
-            if not got or want in _flat(got) or app in self.slow_apps:
+            if not got or want in _flat(got) or app in self.slow_apps or self._part(_flat(got), want):
                 break
             self.slow_apps.add(app)  # this app loses fast keystrokes
             if f.role != "edit":
                 break                # a whole document: do not wipe it to try again
             self.hands.press("ctrl+a")
+        if body and got and want not in _flat(got) and self._part(_flat(got), want):
+            return Result("weak", f'typed; the field shows only the last part of it now: "{_flat(got)[-60:]}". Do not type it again')
         if body and got and want not in _flat(got):
             return Result("fail", f'typed, but the field reads "{_flat(got)[-80:]}"')
         if body != a.text:           # the text is proven, now the Enter at the end
@@ -700,9 +942,16 @@ class Runner:
             return Result("ok", f'{f.role} "{f.name[:40]}" contains the text')
         if picture.changed():
             return Result("weak", "typed, but this app does not let me read the field back")
+        if done := self._detail(self.eyes.scene(), picture):
+            return done
         if unseen and not any(c.role in TEXT_FIELDS for c in before.controls):
             return Result("weak", "keys sent, but this window shows no text field and nothing visible changed; check before typing again")
         return Result("fail", "typed, but nothing appeared; no text field has the cursor")
+
+    @staticmethod
+    def _part(got: str, want: str) -> bool:
+        """The field shows a later piece of the text: it empties itself after each word, or tells only its last line. Nothing was lost."""
+        return bool(got) and got in want and not want.startswith(got)
 
     def do_press(self, a: Action) -> Result:
         self._ready()
@@ -716,7 +965,7 @@ class Runner:
             self._guard("press", f.name)
         if combo in ("alt+f4", "win+l") or (combo in ("delete", "shift+delete") and f and f.role in ("listitem", "treeitem", "cell")):
             self._ask(f'ZeroDive wants to press {a.text}\nin "{before.window.title[:80] if before.window else "?"}"',
-                      f"the user refused {a.text}")
+                      f"the user refused {a.text}", {"delete"} if "delete" in combo else set())
         picture = self._picture(before)
 
         def go():
@@ -757,11 +1006,34 @@ class Runner:
         picture = self._picture(scene)
         return self._react(scene, picture, lambda: self.hands.drag(x1, y1, x2, y2))
 
+    def do_turn(self, a: Action) -> Result:
+        """Turn a globe or move a map, by dragging it through its middle. The model only says which way."""
+        self._ready()
+        self._last_click = None
+        scene = self.eyes.scene()
+        if not scene.window:
+            return Result("fail", "no window is in front")
+        area = lambda r: (r[2] - r[0]) * (r[3] - r[1])
+        pages = [c.rect for c in scene.controls if c.role == "document" and area(c.rect) > 0.4 * area(scene.window.rect)]
+        l, t, r, b = max(pages, key=area, default=scene.window.rect)
+        x, y, step = (l + r) // 2, (t + b) // 2, min(r - l, b - t) // 9
+        dx, dy = {"east": (-step, 0), "west": (step, 0), "north": (0, step), "south": (0, -step)}[a.text]
+        picture = self._picture(scene)
+
+        def go():
+            for _ in range(a.amount):
+                self.hands.drag(x - dx, y - dy, x + dx, y + dy)
+                self.hands.sleep(0.05)
+        result = self._react(scene, picture, go)
+        return Result("fail", "nothing moved; there is no map in the middle of this window") if result.status == "fail" else Result("ok", f"turned {a.text}")
+
     def do_wait(self, a: Action) -> Result:
         if not a.text:
             self.hands.sleep(a.amount / 1000)
             return Result("ok", f"waited {a.amount} ms")
-        return self._until(lambda s: self._has_text(s, a.text), 15, f'"{a.text}" appeared', f'"{a.text}" did not appear')
+        longest = min(a.amount or 8, 2 if self.hurry else 120)
+        # On a screen that stands still, a word that is not there will hardly come. Better to look than to wait.
+        return self._until(lambda s: self._has_text(s, a.text), longest, f'"{a.text}" appeared', f'"{a.text}" did not appear', self.STILL if longest < 60 else 0)
 
     @staticmethod
     def _has_text(scene: Scene, text: str) -> bool:
@@ -769,9 +1041,19 @@ class Runner:
         return any(want in norm(c.name) or want in norm(c.value) for c in scene.controls) or \
             bool(scene.window and want in norm(scene.window.title))
 
-    def _until(self, test, timeout: float, good: str, bad: str) -> Result:
+    def _until(self, test, timeout: float, good: str, bad: str, still: float = 0) -> Result:
+        """`still`: give up early when nothing on the screen has moved for so many seconds."""
         end = time.perf_counter() + timeout
+        window = win32.foreground() if still else 0
+        rect = win32.frame_rect(window) if window else None
+        last, moved = self.eyes.screen.thumb(rect) if rect else None, time.perf_counter()
         while True:
+            if rect:
+                now = self.eyes.screen.thumb(rect)
+                if win32.foreground() != window or changed_fraction(last, now) > 0:
+                    last, moved, window = now, time.perf_counter(), win32.foreground()
+                elif time.perf_counter() - moved > still:
+                    return Result("fail", bad + f", and nothing has moved for {still:g} seconds")
             scene = self.eyes.scene()
             if scene.readable and test(scene):
                 return Result("ok", good)
@@ -799,7 +1081,40 @@ class Runner:
                 found = self._match_name(scene, a.target)
             return any(norm(a.text) in norm(c.value) or norm(a.text) in norm(c.name) or
                        norm(a.text) in c.state.split() for c in found)
+        if kind == "beside":
+            return self._beside(scene, a.text, a.target.name)
         return self._has_text(scene, a.text)
+
+    @staticmethod
+    def _beside(scene: Scene, text: str, label: str) -> bool:
+        """Does the text stand in the row, in the column or inside of the thing with that label?"""
+        a, b = norm(text), norm(label)
+        whole = re.compile(rf"(?<!\w){re.escape(b)}(?!\w)")
+        mine = [c for c in scene.controls if c.role != "document" and (a in norm(c.name) or a in norm(c.value))]
+        # The words themselves, not a big area that is named after them or has them somewhere in it.
+        its = [c for c in scene.controls if norm(c.name) == b] or [c for c in scene.controls if c.role != "document" and whole.search(norm(c.name))]
+        for t in mine:
+            if whole.search(norm(t.name)) and a != b:
+                return True                      # "Review, Thursday 14:00"
+            x, y = t.center
+            for c in its:
+                l, top, r, bottom = c.rect
+                if c is not t and (l <= x <= r and top <= y or top <= y <= bottom and x >= l):
+                    return True
+        return False
+
+    def is_news(self, a: Action) -> bool:
+        """Was this not yet so on the screen the model was shown? Only then does it prove that the actions since did something."""
+        if a.words[0] == "gone" and self._was_closed(a.text):
+            return True
+        if not self.seen or not self.holds(a, self.seen):
+            return True
+        if a.words[0] != "text":
+            return False
+        # The word was there before, but perhaps not in this text: "2 guesses left" after "3 guesses left".
+        want = norm(a.text)
+        found = lambda scene: {_timeless(x) for c in scene.controls for x in (c.name, c.value) if want in norm(x)}
+        return bool(found(self.eyes.scene()) - found(self.seen))
 
     def _was_closed(self, name: str) -> bool:
         """Right after closing Calculator, gone "Calculator" means its window, not that word in the window behind it."""
@@ -808,7 +1123,8 @@ class Runner:
         return same and not (win32.user32.IsWindow(hwnd) and win32.user32.IsWindowVisible(hwnd) and not win32._cloaked(hwnd))
 
     def do_expect(self, a: Action) -> Result:
-        return self._until(lambda s: self.holds(a, s), 3, "confirmed", f"not true: {a.raw}")
+        return self._until(lambda s: self.holds(a, s), 3, "confirmed", f"not true: {a.raw}" + (
+            ". Both are looked for: the first must stand in the row or the column of the second" if a.words[0] == "beside" else ""), 1.2)
 
     @staticmethod
     def window(name: str) -> win32.Window | None:
@@ -855,9 +1171,11 @@ class Runner:
             if not win:
                 return self._no_window()
             targets = [win]
+        small = lambda x: bool(win32.user32.IsIconic(x.hwnd))
         for x in targets:
-            win32.user32.ShowWindowAsync(x.hwnd, 6)
-        if not self._settle(lambda: all(win32.user32.IsIconic(x.hwnd) for x in targets), 1.5):
+            if not small(x) and not (self._press_corner(x.hwnd, "minimize") and self._settle(lambda: small(x), 1)):
+                win32.user32.ShowWindowAsync(x.hwnd, 6)          # it has no such button, or it did not listen
+        if not self._settle(lambda: all(small(x) for x in targets), 1.5):
             left = [x.title[:40] for x in targets if not win32.user32.IsIconic(x.hwnd)]
             return Result("fail", f"would not minimize: {', '.join(left)}")
         return Result("ok", "minimized " + ("all windows" if len(targets) != 1 else f'"{targets[0].title[:60]}"'))
@@ -866,24 +1184,68 @@ class Runner:
         win = self.window(a.text)
         if not win:
             return self._no_window()
-        win32.user32.ShowWindowAsync(win.hwnd, 3)
-        if not self._settle(lambda: win32.user32.IsZoomed(win.hwnd), 1.5):
+        big = lambda: bool(win32.user32.IsZoomed(win.hwnd))
+        if not win32.activate(win.hwnd) or not big() and not (self._press_corner(win.hwnd, "maximize") and self._settle(big, 1)):
+            win32.user32.ShowWindowAsync(win.hwnd, 3)
+        if not self._settle(big, 1.5):
             return Result("fail", f'"{win.title[:60]}" would not maximize')
         win32.activate(win.hwnd)
         return Result("ok", f'maximized "{win.title[:60]}"')
 
     def do_close(self, a: Action) -> Result:
-        """The same as the X in the corner, so an app with unsaved work still asks first."""
+        """Clicks the X in the corner, so an app with unsaved work still asks first."""
+        if a.words == ("tab",):
+            return self._close_tab(a.text)
         win = self.window(a.text)
         if not win:
-            return self._no_window()
-        win32.user32.PostMessageW(win.hwnd, 0x0010, 0, 0)
+            none = self._no_window()
+            return Result("weak", f'nothing to close: no window called "{a.text}" is open. ' + none.note.removeprefix("no such window. "), proves=True)
+        if not self._press_corner(win.hwnd, "close"):
+            win32.user32.PostMessageW(win.hwnd, 0x0010, 0, 0)    # it has no X that can be clicked
         gone = lambda: not win32.user32.IsWindow(win.hwnd) or not win32.user32.IsWindowVisible(win.hwnd) or win32._cloaked(win.hwnd)
         if self._settle(gone, 3):
             self.closed = (win.hwnd, win.title)
             return Result("ok", f'closed "{win.title[:60]}"')
         win32.activate(win.hwnd)
         return Result("fail", f'"{win.title[:60]}" is still open; it may be asking something')
+
+    def _close_tab(self, name: str) -> Result:
+        """Click the X on a tab of the window in front."""
+        self._ready()
+        scene = self.eyes.scene(1.0)
+        if not scene.window:
+            return self._no_window()
+        top = scene.window.rect[1]
+        tabs = [c for c in scene.controls if c.role == "tab" and c.rect[1] < top + 90]
+        if name:
+            found = [c for c in self._match_name(scene, Target(name=name, role="tab")) if c in tabs]
+        else:
+            found = [c for c in tabs if "selected" in c.state] or (tabs if len(tabs) == 1 else [])
+        if len(found) != 1:
+            return Result("fail", f'{len(found) or "no"} tabs match. Tabs here: ' + ", ".join(f'"{c.name[:40]}"' for c in tabs[:15]))
+        tab = found[0]
+        x, y = self._clickable(tab, scene)
+        self.hands.glide(x, y)
+        self.hands.sleep(0.12)           # a narrow tab shows its X only under the pointer
+        l, t, r, b = tab.rect
+        cross = [c for c in self.eyes.scene().controls if c.role == "button" and norm(c.name).startswith("close")
+                 and l <= c.center[0] <= r and t <= c.center[1] <= b]
+        if cross:
+            x, y = cross[0].center
+            self.hands.glide(x, y, 0.1)
+            self.hands.click(x, y)
+        else:
+            self.hands.click(x, y, "middle")
+
+        def gone() -> bool:
+            if win32.foreground() != scene.window.hwnd:
+                return not win32.user32.IsWindow(scene.window.hwnd) or not win32.user32.IsWindowVisible(scene.window.hwnd)
+            now = self.eyes.scene()
+            return now.readable and sum(c.role == "tab" and c.rect[1] < top + 90 for c in now.controls) < len(tabs)
+
+        if self._settle(gone, 2.5):
+            return Result("ok", f'closed the tab "{tab.name[:60]}"', proves=True)
+        return Result("fail", f'the tab "{tab.name[:60]}" is still there; it may be asking something')
 
     def _open_url(self, url: str) -> Result:
         self.browser = self.browser or [win32.browser()]
@@ -943,8 +1305,12 @@ class Runner:
             fresh = [x for x in now if x.hwnd not in before]
             named = [x for x in now if wanted and wanted in norm(x.title)]
             pick = next(iter(fresh or named), None)
-            if not pick and win32.foreground() != front and win32.title(win32.foreground()):
-                pick = win32.describe(win32.foreground())
+            other = win32.foreground()
+            if not pick and other != front and win32.title(other):
+                # An app that was already open may come forward under another name. Say so, instead of taking it for the right one.
+                if wanted and time.perf_counter() > end - 7:
+                    return Result("weak", f'started "{found[0]}", but the window in front now is "{win32.title(other)[:60]}". Check whether that is it')
+                pick = None if wanted else win32.describe(other)
             if pick:
                 if not win32.activate(pick.hwnd, 1.5):
                     return Result("fail", f'"{pick.title[:60]}" opened, but Windows kept it in the background')

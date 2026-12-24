@@ -47,12 +47,16 @@ PROVIDERS = {
 }
 
 
+SPEECH_ONLY = {"mistral": Provider("https://api.mistral.ai/v1", "MISTRAL_API_KEY")}
+SPEECH = ["openrouter", "mistral", "openai", "groq"]     # those that can write down speech
+
+
 FREE_BACKUPS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
 
 
 TITLES = {"deepseek": "DeepSeek", "openrouter": "OpenRouter", "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google Gemini",
           "moonshot": "Moonshot (Kimi)", "fireworks": "Fireworks", "groq": "Groq", "ollama": "Ollama", "lmstudio": "LM Studio",
-          "custom": "Other address"}
+          "custom": "Other address", "mistral": "Mistral"}
 LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 # Thinking counts against the length of the reply, so it gets room of its own.
 ROOM = {"none": 0, "minimal": 2000, "low": 4000, "medium": 8000, "high": 12000, "xhigh": 24000, "max": 24000}
@@ -91,14 +95,19 @@ class ModelError(Exception):
 
 
 CONFIG: dict[str, str] = {}  # only what is in ZeroDive's own .env
+EARS: dict = {}              # who writes down speech, when that was chosen in the window: model, title
 CHOICE: dict = {}            # what was chosen in the window: model, effort, title, levels, vision, most
 
 
 def load_choice(path: Path = WINDOW) -> None:
     try:
-        brain = json.loads(path.read_text("utf-8")).get("brain")
+        saved = json.loads(path.read_text("utf-8"))
+        brain, ears = saved.get("brain"), saved.get("ears")
     except (OSError, ValueError, AttributeError):
-        brain = None
+        brain = ears = None
+    if isinstance(ears, dict) and ears.get("model"):
+        EARS.clear()
+        EARS.update(ears)
     if isinstance(brain, dict) and brain.get("model"):
         CHOICE.clear()
         CHOICE.update(brain)
@@ -127,7 +136,7 @@ def load_env(path: Path = ENV) -> None:
             if eq and not name.startswith("#") and value.strip():
                 CONFIG[name.strip()] = value.strip().strip("\"'")
     if CONFIG.get("ZERODIVE_USE_SYSTEM_KEYS") == "1":
-        for p in PROVIDERS.values():
+        for p in (*PROVIDERS.values(), *SPEECH_ONLY.values()):
             if p.key and os.environ.get(p.key):
                 CONFIG.setdefault(p.key, os.environ[p.key])
     load_choice()
@@ -159,9 +168,13 @@ class Timing:
     tokens_out: int = 0
 
 
+def provider_of(name: str) -> Provider:
+    return PROVIDERS.get(name) or SPEECH_ONLY[name]
+
+
 def address(provider: str) -> tuple[str, dict]:
     """Where a provider is, and the headers it wants."""
-    p = PROVIDERS[provider]
+    p = provider_of(provider)
     url = (CONFIG.get("ZERODIVE_BASE_URL", "") if provider == "custom" else p.url).rstrip("/")
     if not url:
         raise ModelError("the address (ZERODIVE_BASE_URL) is not set")
@@ -183,13 +196,14 @@ class Offer:
     created: float = 0
 
 
-def list_models(provider: str) -> list[Offer]:
+def _rows(provider: str, params: dict | None = None) -> list[dict]:
+    """What the provider answers when it is asked for its models."""
     url, headers = address(provider)
     if provider == "anthropic":
         headers = {"x-api-key": CONFIG.get("ANTHROPIC_API_KEY", ""), "anthropic-version": "2023-06-01"}
     title = TITLES[provider]
     try:
-        r = httpx.get(url + "/models", headers=headers, params={"limit": 1000} if provider == "anthropic" else None, timeout=20)
+        r = httpx.get(url + "/models", headers=headers, params={"limit": 1000} if provider == "anthropic" else params, timeout=20)
     except httpx.HTTPError as e:
         raise ModelError(f"{title} is not running on this PC" if provider in ("ollama", "lmstudio") else f"could not reach {title}") from e
     if r.status_code in (400, 401, 403):
@@ -199,8 +213,49 @@ def list_models(provider: str) -> list[Offer]:
         assert r.status_code == 200
     except (ValueError, KeyError, TypeError, AssertionError) as e:
         raise ModelError(f"{title} did not send its list of models ({r.status_code})", r.status_code) from e
+    return rows
+
+
+def listens_live(spec: str) -> bool:
+    """Does it write the words down while they are spoken? The others get the finished sentence."""
+    return spec.startswith("openrouter:inworld/") and "realtime" in spec
+
+
+def speech_title(spec: str) -> str:
+    """'openrouter:mistralai/voxtral-small-transcribe-3-1' -> 'Voxtral Small Transcribe 3.1'"""
+    name = re.sub(r"(?<=\b\d)-(?=\d\b)", ".", re.split(r"[/:]", spec.partition(":")[2].removesuffix(":free"))[-1])
+    return " ".join(x[:1].upper() + x[1:] for x in name.split("-"))
+
+
+def list_transcribers(provider: str) -> list[Offer]:
+    """The models of a provider that write down speech, and that ZeroDive can use."""
+    found = {}
+    for m in _rows(provider, {"output_modalities": "transcription"} if provider == "openrouter" else None):
+        name = str(m.get("id", ""))
+        live = listens_live(f"{provider}:{name}")
+        if provider == "openrouter":
+            if "transcription" not in ((m.get("architecture") or {}).get("output_modalities") or []) or "realtime" in name and not live:
+                continue
+        elif not re.search(r"transcribe|whisper", name) or re.search(r"realtime|diarize", name):
+            continue
+        offer = found[name] = Offer(name, str(m.get("name") or name).split(": ", 1)[-1] if provider == "openrouter" else name, created=m.get("created") or 0)
+        try:
+            each, more = float(m["pricing"]["prompt"]), float(m["pricing"]["completion"])
+            if each == more == 0:
+                offer.price = "Free"
+            elif more == 0 and 1e-5 < each < 1e-3:             # by the second; others are paid by the token
+                offer.price = f"${each * 3600:.2f} per hour of speech"
+        except (KeyError, TypeError, ValueError):
+            pass
+        offer.price = " \u00b7 ".join(x for x in (offer.price, "words appear while you speak" if live else "") if x)
+    if not found:
+        raise ModelError(f"{TITLES[provider]} offers no transcription model that your key may use")
+    return sorted(found.values(), key=lambda o: (-float(o.created) if isinstance(o.created, (int, float)) else 0, o.title.lower()))
+
+
+def list_models(provider: str) -> list[Offer]:
     found = []
-    for m in rows:
+    for m in _rows(provider):
         name = str(m.get("id", "")).removeprefix("models/")
         if not name or _NOT_CHAT.search(name.lower()) and provider != "custom":
             continue
@@ -256,10 +311,14 @@ class Model:
         self.room = ROOM[effort] if effort else 0 if p.extra else 4000
         if self.provider == "openrouter" and self.name == "deepseek/deepseek-v4.1-flash-1214":
             # The quickest hosts that got every trial command right; others step in if both are down.
-            self.extra["provider"] = {"order": ["morph/fp8", "relace/prime"], "allow_fallbacks": True}
+            self.extra["provider"] = {"order": ["inworld/us", "relace/prime", "relace"], "allow_fallbacks": True}
         if self.provider == "openrouter" and self.name.endswith(":free") and CONFIG.get("ZERODIVE_BACKUPS") == "1":
             # Free models are often busy. OpenRouter then moves on to the next one in this list.
             self.extra["models"] = [self.name] + [m for m in FREE_BACKUPS if m != self.name]
+        # The same without thinking, for the quick steps. None when it always thinks, or never does.
+        self.quick: dict | None = None
+        if effort and effort != "none" and (self.levels is None or "none" in self.levels):
+            self.quick = {**self._switches(p, "none"), **{k: v for k, v in self.extra.items() if k not in ("reasoning", "reasoning_effort", "thinking")}}
         self.vision = p.vision and known.get("vision", True) and CONFIG.get("ZERODIVE_VISION", "auto") != "never"
         self.timing = Timing()
         self.sleep = time.sleep          # the agent swaps in a sleep that Esc can interrupt
@@ -294,7 +353,7 @@ class Model:
     def warm(self) -> None:
         """Open the connection early so the first request skips the handshake."""
         try:
-            self.http.get(self.url + "/models", timeout=5)
+            self.http.head(self.url + "/models", timeout=5)
         except httpx.HTTPError:
             pass
 
@@ -304,24 +363,37 @@ class Model:
         data[f"{self.provider}:{self.name}"] = {"scale": scale, "swap": swap}
         SETTINGS.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
-    def stream(self, system: str, text: str, image: str = "", max_tokens: int = 1200, tries: int = 4) -> Iterator[str]:
-        """Yield the reply as it is written. Closing the generator stops the request."""
+    def stream(self, system: str, text: str, image: str = "", max_tokens: int = 1200, tries: int = 4,
+               earlier: list[tuple[str, str]] = (), think: bool = True) -> Iterator[str]:
+        """Yield the reply as it is written. Closing the generator stops the request. `earlier`: older pictures, each with a few words.
+        Without `think` it answers at once, where the model can do that, whatever effort was chosen."""
+        quick = bool(self.quick) and not think
         content: object = text
         if image:
-            content = [{"type": "text", "text": text},
-                       {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + image}}]
-        body = {"model": self.name, "stream": True, "max_tokens": self._length(max_tokens), "stream_options": {"include_usage": True},
+            content = [{"type": "text", "text": text}]
+            for words, picture in [*earlier, ("The screen now:" if earlier else "", image)]:
+                content += [{"type": "text", "text": words}] if words else []
+                content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + picture}})
+        body = {"model": self.name, "stream": True, "max_tokens": max_tokens if quick else self._length(max_tokens), "stream_options": {"include_usage": True},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
         self.timing = t = Timing()
         for attempt in range(4):
             started, got_text, ended = time.perf_counter(), False, ""
             last = attempt >= tries - 1
             try:
-                with self.http.stream("POST", self.url + "/chat/completions", json={**body, **self.extra}) as r:
+                with self.http.stream("POST", self.url + "/chat/completions", json={**body, **(self.quick if quick else self.extra)}) as r:
                     if r.status_code >= 400:
                         problem = r.read().decode("utf-8", "replace")[:400]
+                        if r.status_code in (400, 422) and quick and attempt < 3 and re.search("reason|thinking", problem, re.I):
+                            self.quick, quick = None, False          # it cannot answer without thinking
+                            body["max_tokens"] = self._length(max_tokens)
+                            tries = max(tries, attempt + 2)
+                            continue
                         if r.status_code in (400, 422) and attempt < 3 and self._drop_unsupported(problem, body, max_tokens):
                             tries = max(tries, attempt + 2)
+                            continue
+                        if r.status_code == 402 and "in-flight" in problem and not last:
+                            self.sleep(0.5)          # little credit is left, and the speech is still being written down
                             continue
                         if r.status_code in (429, 500, 502, 503, 529) and not last:
                             # Free models share a busy limit that takes seconds to clear; each try may count against the day.
@@ -357,6 +429,10 @@ class Model:
                                     got_text, t.first = True, (time.perf_counter() - started) * 1000
                                 yield piece
                     t.total = (time.perf_counter() - started) * 1000
+                    if ended == "length" and not got_text and self.quick and not quick and attempt < 3:
+                        quick, body["max_tokens"] = True, max_tokens     # it thought until its reply was full: once more, without
+                        tries = max(tries, attempt + 2)
+                        continue
                     if ended == "length" and not got_text:
                         raise ModelError("the model used up its whole reply on thinking. Choose a lower thinking effort")
                     return
@@ -383,6 +459,9 @@ class Model:
                     body["max_completion_tokens" if "max_completion_tokens" in body else "max_tokens"] = self._length(words)
                 return True
         content = body["messages"][1]["content"]
+        if isinstance(content, list) and len(content) > 2 and "image" in low:
+            body["messages"][1]["content"] = [content[0], content[-1]]        # perhaps it takes only one picture
+            return True
         if isinstance(content, list) and "image" in low:
             body["messages"][1]["content"], self.vision = content[0]["text"], False      # it cannot see pictures
             return True

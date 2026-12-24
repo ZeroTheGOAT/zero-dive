@@ -22,7 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from zerodive import win32  # noqa: E402
 from zerodive.eyes import Eyes  # noqa: E402
-from zerodive.hands import Hands, Stopped  # noqa: E402
+from zerodive.hands import Hands, Interrupted, Stopped  # noqa: E402
 from zerodive.agent import describe  # noqa: E402
 from zerodive.runner import Result, Runner, View  # noqa: E402
 from zerodive.script import parse  # noqa: E402
@@ -47,6 +47,10 @@ if(mode=='points'){const c=document.createElement('canvas');c.width=1000;c.heigh
  c.onclick=e=>{const r=c.getBoundingClientRect();send({x:e.clientX-r.left-1,y:e.clientY-r.top-1});x.fillRect(e.offsetX-2,e.offsetY-2,5,5)}}
 let count=0;if(mode=='fields'){for(let i=1;i<=20;i++){const d=document.createElement('div');d.innerHTML='<label>Field '+i+' <input value="'+(i%3?'':'old text')+'"></label>';
  d.querySelector('input').oninput=e=>send({field:i,n:++count,value:e.target.value});root.append(d);d.style.display='inline-block'}}
+if(mode=='race'){let at=0,t0=0,best=2.5,abc='abcdefghijklmnopqrstuvwxyz';root.innerHTML='<h2>Type the alphabet as fast as you can</h2><p>Your time</p><p id=time>0.000</p><p>Fastest time</p><p id=best>2.500</p><p id=abc>'+abc+'</p><p><button id=reset>Reset</button></p>';
+let g=i=>document.getElementById(i),show=()=>g('abc').textContent=abc.slice(at)||'Finished';
+g('reset').onclick=e=>{at=0;t0=0;g('time').textContent='0.000';show();e.target.blur();send({hit:'reset'})};
+addEventListener('keydown',e=>{if(at<26&&e.key==abc[at]){if(!at)t0=performance.now();at++;show();if(at==26){let t=(performance.now()-t0)/1000;g('time').textContent=t.toFixed(3);if(t<best){best=t;g('best').textContent=t.toFixed(3)}send({hit:'finished',time:t})}}})}
 if(mode=='typing'){let want='A small boat left the harbour at dawn.',at=0;root.innerHTML='<h2>Typing test</h2><p>Paragraph 2 of 2. Paragraph 1 is finished: 100% accuracy.</p><p id=text>'+want+'</p><p><button onclick="send({hit:&quot;reset&quot;})">Reset</button></p>';
  document.onkeydown=e=>{if(e.key.length==1){at+=e.key==want[at]?1:0;if(at==want.length){at++;send({hit:'typed'});document.getElementById('text').textContent='Finished: 100% accuracy'}}}}
 if(mode=='traps'){root.innerHTML='<p><span id=spin></span></p><p><button>Dead</button> <button disabled>Greyed</button> '+
@@ -166,40 +170,49 @@ class Bench:
         self.score("click by name (web, 16-106 px)", good, 100, times)
 
     def jiggle(self):
-        """The user keeps moving the mouse while ZeroDive clicks, drags and types."""
+        """The user takes the mouse in the middle of a click: ZeroDive lets go, waits, and then clicks the right thing."""
         self.page("buttons")
-        busy = threading.Event()
+        rnd, good, waits = random.Random(4), 0, []
+        for i in rnd.sample([k for k in range(1, 101) if k != 50], 8):       # 50 is for the next test
+            win32.user32.SetCursorPos(1500, 900)
+            self.hands.arm()
+            n, tugs, last = len(events), [], [0.0]
 
-        def user():
-            rnd = random.Random(1)
-            while not busy.is_set():
-                win32.user32.mouse_event(1, rnd.randint(-45, 45), rnd.randint(-45, 45), 0, 0)
-                time.sleep(0.008)
-        threading.Thread(target=user, daemon=True).start()
-        try:
-            good, times = 0, []
-            for i in random.Random(4).sample([k for k in range(1, 101) if k != 50], 40):   # 50 is for the next test
-                n = len(events)
-                r = self.do(f'click "Target {i:03d}"')
-                wait_event(n + 1)
-                real = [e.get("hit") for e in events[n:]] == [i]
-                good += real and r.status == "ok"
-                times.append(r.ms)
-                if not (real and r.status == "ok"):
-                    self.problems.append(f"moving mouse, button {i}: page got {events[n:]}, ZeroDive said {r.status} {r.note}")
-            self.score("clicks while the mouse is moved", good, 40, times)
-        finally:
-            busy.set()
+            def user(delay=rnd.uniform(0.01, 0.1)):
+                time.sleep(delay)
+                begin, there = time.perf_counter(), None
+                while (now := time.perf_counter()) - begin < 0.6:
+                    here = win32.cursor()
+                    if there and now - begin > 0.06 and max(abs(here[0] - there[0]), abs(here[1] - there[1])) > 2:
+                        tugs.append((here, there))
+                    win32.user32.mouse_event(1, -4 if (now - begin) % 0.2 < 0.1 else 4, 3, 0, 0)
+                    time.sleep(0.002)
+                    there = win32.cursor()
+                    time.sleep(0.006)
+                last[0] = time.perf_counter()
+            hand = threading.Thread(target=user, daemon=True)
+            hand.start()
+            r = self.do(f'click "Target {i:03d}"')
+            done = time.perf_counter()
+            hand.join()
+            wait_event(n + 1)
+            real = [e.get("hit") for e in events[n:]] == [i]
+            waited = done - last[0]
+            if real and r.status == "ok" and not tugs and waited >= Hands.AFTER_MOVING - 0.05:
+                good += 1
+            else:
+                self.problems.append(f"user moves the mouse, button {i}: page got {events[n:]}, waited {waited:.2f} s, tugs {tugs[:2]}, {r.status} {r.note}")
+            waits.append(waited * 1000)
+        self.score("lets go when the mouse is moved", good, 8, waits)
+
         # The user clicks into another program in the middle of a task.
-        win, checks = win32.foreground(), []
-        other = subprocess.Popen([sys.executable, "-c", "import tkinter as t; r=t.Tk(); r.title('ZeroDive test other'); r.geometry('260x160+1500+700'); r.mainloop()"])
+        win, checks = win32.foreground(), {}
+        other = subprocess.Popen([sys.executable, "-c", "import tkinter as t; r=t.Tk(); r.title('ZeroDive test other'); r.geometry('260x160+1500+700'); "
+                                  "e=t.Entry(r); e.pack(fill='both', expand=True); e.focus_force(); r.mainloop()"])
         try:
             end = time.perf_counter() + 10
             while not (box := next((x for x in win32.windows() if x.title == "ZeroDive test other"), None)) and time.perf_counter() < end:
                 time.sleep(0.05)
-            win32.activate(win)
-            self.hands.arm()
-            time.sleep(0.2)
 
             def user_click():
                 l, t, r, b = win32.frame_rect(box.hwnd)
@@ -207,24 +220,44 @@ class Bench:
                 for flag in (2, 4):
                     win32.user32.mouse_event(flag, 0, 0, 0, 0)
                     time.sleep(0.06)
+            win32.activate(win)
+            self.hands.arm()
+            time.sleep(0.2)
             user_click()
-            checks.append(win32.foreground() == box.hwnd)
-            n = len(events)
+            clicked, n = time.perf_counter(), len(events)
+            time.sleep(0.1)
+            checks["the user's window comes up"] = win32.foreground() == box.hwnd
+            stays = []
+            threading.Timer(2.5, lambda: stays.append(win32.foreground() == box.hwnd)).start()
+            r = self.do('click "Target 050"')
+            checks["it stays in front while they use it"] = stays == [True] and time.perf_counter() - clicked >= Hands.AFTER_USING - 0.1
+            checks["ZeroDive looks again before it acts"] = r.taken and len(events) == n
+            self.runner.look()
             r = self.do('click "Target 050"')
             wait_event(n + 1)
-            checks.append(r.status == "ok" and [e.get("hit") for e in events[n:]] == [50] and win32.foreground() == win)
-            threading.Timer(0.25, user_click).start()
+            checks["then it goes on in its own window"] = r.status == "ok" and [e.get("hit") for e in events[n:]] == [50] and win32.foreground() == win
+            self.page("fields")
+            value = lambda: max((e for e in events if e.get("field") == 1), key=lambda e: e["n"], default={}).get("value")
+            self.do('click "Field 1"')
+            before, start = value() or "", time.perf_counter()
+            threading.Timer(0.3, lambda: [(win32.user32.mouse_event(1, 6, 0, 0, 0), time.sleep(0.01)) for _ in range(20)]).start()
+            self.hands.type("abcdefghij" * 6, slow=True)
+            time.sleep(0.4)
+            got = value() or ""
+            checks["typing waits for the mouse and loses nothing"] = "abcdefghij" * 6 in got and time.perf_counter() - start > 3
+            threading.Timer(0.3, user_click).start()
             try:
                 self.hands.type("." * 80, slow=True)
-                checks.append(False)
-            except Stopped as e:
-                checks.append("while I was typing" in str(e))
-            if not all(checks):
-                self.problems.append(f"user clicks elsewhere: {checks} {r.status} {r.note}")
-            self.score("the user clicks another program", sum(checks), 3, [])
+                checks["typing stops when they click elsewhere"] = False
+            except Interrupted:
+                checks["typing stops when they click elsewhere"] = True
+            for name, fine in checks.items():
+                if not fine:
+                    self.problems.append(f"user clicks elsewhere: {name}: no ({r.status} {r.note}, {got[-80:]!r})")
+            self.score("the user clicks another program", sum(checks.values()), 6, [])
         finally:
             other.kill()
-            self.hands.arm()             # the last check stopped it on purpose
+            self.hands.arm()
 
     def points(self):
         self.page("points")

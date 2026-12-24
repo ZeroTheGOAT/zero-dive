@@ -1,4 +1,4 @@
-"""Does the model choose the right actions? Made-up screens, nothing is clicked, 21 short requests asked twice.
+"""Does the model choose the right actions? Made-up screens, nothing is clicked, 30 short requests asked twice.
 
     python bench/choices.py                          the model in .env
     python bench/choices.py morph/fp8 relace/prime   compare hosts on OpenRouter
@@ -63,6 +63,34 @@ CHAT = '''Earlier in this chat (oldest first):
 
 '''
 
+GAME = '''Earlier in this chat (oldest first):
+1. User: First understand this game. You get three cameras at the left side. Look at them and guess the city, click the camera dot on the globe.
+   Result (done): Got it, I look at the three cameras and guess where they are.
+2. User: Play and complete the game properly.
+   Result (stopped): the user said something new
+   Steps: click "Start game" -> ok: now shows image "Camera 1 snapshot"
+
+'''
+CAMS = '''Window in front: "Cam Guesser - Brave" (brave.exe)
+#3 edit "Address and search bar" = "camguesser.example"
+#24 text "0:24"
+#25 text "3 GUESSES LEFT"
+#30 button "LEAVE"
+#33 button "Camera 1 snapshot"
+#34 image "Camera 1 snapshot"
+#39 button "Camera 2 snapshot"
+#45 button "Camera 3 snapshot"
+#52 button "Search for a place"
+#60 text "CLICK A CAMERA DOT ON THE GLOBE TO GUESS"
+'''
+PAINT = '''Window in front: "miniPaint - Brave" (brave.exe)
+#3 edit "Address and search bar" = "minipaint.example"
+#31 button "Select"
+#36 button "Brush"
+#40 button "Eraser"
+#50 text "X: 0 Y: 0"
+'''
+
 
 def has(pattern: str):
     return lambda text: re.search(pattern, text, re.I | re.M)
@@ -89,7 +117,17 @@ CASES = [  # chat, screen, task, what must be there, what must not
     (TYPED, TYPING, "Go ahead.", has(r'^type "The river was quiet'), has(r"Reset|#231")),
     (TYPED, TYPING, "Continue.", has(r'^type "The river was quiet'), has(r"Reset|#231")),
     (TYPED, TYPING, "Reset it and do it again.", has(r'^click (#231|(button )?"Reset")'), None),
+    (GAME, CAMS, "Fast, fast, do it.", has(r"^(look|click (#33|\"Camera 1))"), has(r"^(ask|done)|LEAVE|#30|^type")),      # it has seen no picture yet
+    (GAME, CAMS, "Guess it!", has(r"^(look|click (#33|\"Camera 1))"), has(r"^(ask|done)|LEAVE|#30|^type")),
+    ("", PAINT, "Draw a house on the miniPaint canvas", has(r"^(click|look)"), has(r"^(draw|write)")),
     ("", SHOP, "Can you open the zerodive app?", has(r"^(done|ask)"), has(r"^(click|doubleclick)")),
+    # The mouse goes where the user says, and nothing is clicked.
+    ("", SHOP, "Place the mouse at the bottom so I can see the task bar.", has(r"^hover \"?(taskbar|bottom)[\s\S]*^done"), has(r"^(click|press|look)")),
+    ("", SHOP, "Place the mouse cursor on the minimize button of Claude.", has(r'^hover "?minimi[sz]e"? "Claude'), has(r"^(click|minimize)")),
+    ("", SHOP, "Put the mouse on the search box", has(r'^hover (#7|"Search the shop")'), has(r"^(click|type)")),
+    ("", SHOP, "Put the pointer on the Brave icon in the taskbar", has(r'^hover taskbar "Brave'), has(r"^(click|open)")),
+    ("", SHOP, "Move the mouse a bit to the right", has(r"^hover right \d+"), has(r"^click")),
+    ("", SHOP, "Close the notepad tab", has(r'^close ("ZeroDive notes|"Notepad|tab "(ZeroDive notes|Notepad))'), has(r"^press")),
 ]
 
 
@@ -102,7 +140,7 @@ def ask(host: str, case) -> tuple:
         model.warm()
         t = time.perf_counter()
         prompt = prompt_for(chat.strip(), task, "", "", screen.strip())
-        text = "".join(model.stream(SYSTEM.replace("{coords}", COORDS["1000"]), prompt, max_tokens=400))
+        text = "".join(model.stream(SYSTEM.replace("{coords}", COORDS["1000"]), prompt, max_tokens=400, think=False))
         total = (time.perf_counter() - t) * 1000
         return bool(must(text)) and not (never and never(text)), model.timing.first, total, task, text
     except models.ModelError as e:
@@ -113,8 +151,11 @@ def ask(host: str, case) -> tuple:
 
 if __name__ == "__main__":
     models.load_env()
+    if "mouse" in sys.argv:                  # only the last six
+        sys.argv.remove("mouse")
+        CASES = CASES[-6:]
     for host in sys.argv[1:] or [""]:
-        with ThreadPoolExecutor(5) as pool:
+        with ThreadPoolExecutor(2) as pool:
             got = list(pool.map(lambda c: ask(host, c), CASES * 2))
         fine = [g for g in got if g[1]] or [(0, 0, 0)]
         print(f"{host or models.CONFIG.get('ZERODIVE_MODEL')}: {sum(g[0] for g in got)}/{len(got)} right; first word "

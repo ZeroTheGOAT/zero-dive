@@ -17,6 +17,7 @@ from zerodive import app as app_module  # noqa: E402
 from zerodive import models, win32  # noqa: E402
 
 asked: list[dict] = []
+heard: list[bytes] = []
 ROUTER = [
     {"id": "deepseek/deepseek-v4.1-flash-1214", "name": "DeepSeek: DeepSeek V4.1 Flash 1214", "created": 9, "pricing": {"prompt": "0.00000005", "completion": "0.00000018"},
      "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}, "reasoning": {"mandatory": False, "supported_efforts": ["max", "high", "low", "none"]}},
@@ -26,6 +27,10 @@ ROUTER = [
      "architecture": {"input_modalities": ["text"], "output_modalities": ["text"]}},
 ] + [{"id": f"acme/filler-{n}", "name": f"Acme: Filler {n}", "created": 0, "pricing": {"prompt": "0.000001", "completion": "0.000002"},
       "architecture": {"input_modalities": ["text", "image"], "output_modalities": ["text"]}} for n in range(30)]
+
+
+HEARERS = [{"id": f"acme/{name}", "name": f"Acme: {title}", "pricing": {"prompt": price, "completion": "0"}, "architecture": {"output_modalities": ["transcription"]}}
+           for name, title, price in (("ear", "Good Ear", "0.0000666667"), ("poor", "Poor Ear", "0.0001"), ("deaf", "Deaf Ear", "0.0001"))]
 
 
 class Provider(BaseHTTPRequestHandler):
@@ -42,10 +47,18 @@ class Provider(BaseHTTPRequestHandler):
     def do_GET(self):
         if "groq" in self.path and self.headers.get("Authorization") != "Bearer test-good-key":
             return self._send(401, b"{}")
+        if "transcription" in self.path:
+            return self._send(200, json.dumps({"data": HEARERS}).encode())
         self._send(200, json.dumps({"data": ROUTER if "openrouter" in self.path else [{"id": "quick-1"}, {"id": "whisper-9"}]}).encode())
 
     def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        raw = self.rfile.read(int(self.headers["Content-Length"]))
+        if "audio" in self.path:
+            heard.append(raw)
+            if b"poor" in raw:
+                return self._send(402, b'{"error": {"message": "This request requires at least $0.50 in balance for audio."}}')
+            return self._send(404, b'{"error": {"message": "No such ear"}}') if b"deaf" in raw else self._send(200, b'{"text": ""}')
+        body = json.loads(raw)
         asked.append(body)
         if "broken" in body["model"]:
             return self._send(404, b'{"error": "no such model"}')
@@ -65,11 +78,13 @@ def main() -> int:
             models.PROVIDERS[name] = dataclasses.replace(models.PROVIDERS[name], url=f"http://127.0.0.1:{server.server_port}/{name}")
     models.CONFIG.clear()
     models.CONFIG["OPENROUTER_API_KEY"] = "test-key"
+    models.CONFIG["ZERODIVE_STT"] = "openrouter:acme/first-ear-2-5"
     models.ENV, models.SETTINGS, app_module.SETTINGS = folder / ".env", folder / "scale.json", folder / "window.json"
     models.ENV.write_text("# mine\nOPENROUTER_API_KEY=test-key\n")
     if pictures:
         app_module.hide_from_capture = lambda _h: None
     user, start, checks = win32.user32, win32.cursor(), []
+    app_module.SETTINGS.write_text('{"place": [420, 420]}')      # not on top of a ZeroDive that the person has open
     app = app_module.App(models.Model("openrouter:deepseek/deepseek-v4.1-flash-1214"), voice=False)
     panel = app.panel
 
@@ -171,6 +186,34 @@ def main() -> int:
             click("level-high")
             check("an effort the model refuses changes nothing, and is said", wait(lambda: any("does not accept" in x for x in words()), 10)
                   and app.model.effort != "high" and "High" not in words(), words())
+            check("who writes down speech is shown", {"Transcription", "First Ear 2.5"} <= set(words()), words())
+            click("ears-model")
+            check("the list of transcription models", panel.page == "models" and wait(lambda: spot("m-0")) and {"Good Ear", "$0.24 per hour of speech"} <= set(words()), words())
+            picture("8-ears")
+            typing("good")
+            click("m-0")
+            check("one can be chosen, and is asked first", wait(lambda: app.hearing() == "openrouter:acme/ear" and not panel.trying) and app.ear.careful.model == "acme/ear" and len(heard) == 1, words())
+            check("the choice is saved, and the microphone stays off", json.loads(app_module.SETTINGS.read_text())["ears"]["title"] == "Good Ear" and not app.ear.on)
+            picture("9-ear-chosen")
+            click("ears-model")
+            typing("deaf")
+            click("m-0")
+            check("one that fails is not used", wait(lambda: any("No such ear" in x for x in words())) and app.hearing() == "openrouter:acme/ear", words())
+            click("ears-model")
+            typing("poor")
+            click("m-0")
+            check("too little credit is said", wait(lambda: any("at least $0.50" in x for x in words())) and app.hearing() == "openrouter:acme/poor", words())
+            picture("10-credit")
+            click("ears-provider")
+            check("only providers that write down speech", {"OpenRouter", "Mistral", "OpenAI", "Groq"} <= set(words()) and "DeepSeek" not in words(), words())
+            picture("11-ear-providers")
+            click("p-mistral")
+            check("Mistral asks for a key", panel.page == "key" and "Mistral" in words(panel.head))
+            app.agent.hands.press("esc")
+            time.sleep(0.3)
+            check("back leads to those providers", panel.page == "providers" and "DeepSeek" not in words())
+            app.agent.hands.press("esc")
+            time.sleep(0.3)
             click("subtitles")
             check("the old settings are there", not app.subtitles and "New chat" in words())
             click("chat")
@@ -204,7 +247,7 @@ def main() -> int:
     driver.join(5)
     user.SetCursorPos(*start)
     print(f"TOTAL {sum(checks)}/{len(checks)}")
-    return 0 if len(checks) == 26 and all(checks) else 1
+    return 0 if len(checks) == 35 and all(checks) else 1
 
 
 if __name__ == "__main__":
