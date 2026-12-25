@@ -27,6 +27,8 @@ ZeroDive is an open-source alternative to [OpenAI Skydive](https://openai.com/bl
 
 <p align="center"><img src="docs/screenshots/settings.png" width="330" alt="The settings card, with provider, model, thinking effort and transcription."><br><sub>Right-click the bar to change the model, the thinking effort or the transcription</sub></p>
 
+<p align="center"><a href="docs/chimp.mp4"><img src="docs/chimp.gif" width="860" alt="ZeroDive plays the chimp test: it reads the numbers, then clicks the hidden squares in order, from 7 numbers up to 10, without a strike."></a><br><sub>It plays the <a href="https://humanbenchmark.com/tests/chimp">chimp test</a>, where the numbers hide after the first click. This is 7 to 10 numbers without a strike, at real speed. <a href="docs/chimp.mp4">Watch as video</a></sub></p>
+
 The screenshots show the real app working in real programs, with DeepSeek V4.1 Flash 1214 as the model.
 
 ## What it does
