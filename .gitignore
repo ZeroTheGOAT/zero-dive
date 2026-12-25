@@ -11,3 +11,4 @@ window.json
 *.jpg
 *.jpeg
 .claude/
+speech_model/

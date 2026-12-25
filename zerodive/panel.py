@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import font as tkfont
 
 from . import models
-from .models import CONFIG, EARS, PROVIDERS, SPEECH, TITLES, ModelError, Offer, provider_of
+from .models import CONFIG, EARS, PC_EARS, PROVIDERS, SPEECH, TITLES, ModelError, Offer, provider_of
 
 BG, PLATE, OVER, INK, DIM, FAINT = "#585858", "#484848", "#6b6b6b", "#ffffff", "#d2d2d2", "#b0b0b0"
 BLUE, DARK, BAD = "#92c7f9", "#13202c", "#ffb4b4"
@@ -14,7 +14,7 @@ ICONS = "Segoe Fluent Icons"
 BACK, NEXT, TICK, KEY = "\ue76b", "\ue76c", "\ue73e", "\ue8d7"
 NAMES = {"none": "Off", "minimal": "Minimal", "low": "Low", "medium": "Medium", "high": "High", "xhigh": "X-high", "max": "Max"}
 SHORT = {**NAMES, "minimal": "Min", "medium": "Med"}
-LOCAL = ("ollama", "lmstudio")
+LOCAL = ("ollama", "lmstudio", "pc")
 
 
 class Panel:
@@ -250,7 +250,7 @@ class Panel:
         """The second plate: who writes down speech."""
         c, px, spec = self.body, self.px, self.app.hearing()
         provider = spec.partition(":")[0]
-        note = self.ears_note or ("Words appear while you speak." if models.listens_live(spec) else "Words appear when you finish speaking." if spec else "Choose who writes down what you say.")
+        note = self.ears_note or ("Words appear while you speak." if models.listens_live(spec) else "Free, and your voice stays on this PC." if spec == PC_EARS else "Words appear when you finish speaking.")
         words = c.create_text(px(14), 0, anchor="nw", width=self.wide - px(28), text=note, font=self.fonts["small"], fill=BAD if self.ears_bad else FAINT)
         tall = c.bbox(words)[3] - c.bbox(words)[1]
         high = px(4) + 2 * px(34) + tall + px(10)
@@ -275,11 +275,11 @@ class Panel:
         head, y = self._title("Transcription provider" if ears else "Provider"), 0
         current, ready = self._spec().partition(":")[0], self._has_key
         for name in sorted(SPEECH if ears else PROVIDERS, key=lambda n: (n != current, not ready(n), n in LOCAL, n == "custom")):
-            state = "On this PC" if name in LOCAL else "Key saved" if ready(name) else "Add an address" if name == "custom" else "Add a key"
+            state = "No key needed" if name == "pc" else "On this PC" if name in LOCAL else "Key saved" if ready(name) else "Add an address" if name == "custom" else "Add a key"
             if name == "custom" and CONFIG.get("ZERODIVE_BASE_URL"):
                 state = "Address saved"
             has = name in LOCAL or state.endswith("saved")
-            y = self._row(self.body, y, f"p-{name}", TITLES[name], lambda n=name, h=has: self.models(n) if h else self.key(n), state,
+            y = self._row(self.body, y, f"p-{name}", TITLES[name], lambda n=name, h=has: self._try_ears(PC_EARS, models.speech_title(PC_EARS)) if n == "pc" else self.models(n) if h else self.key(n), state,
                           mark=TICK if name == current else NEXT)
         self._end(head, y)
 

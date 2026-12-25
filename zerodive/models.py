@@ -47,8 +47,9 @@ PROVIDERS = {
 }
 
 
-SPEECH_ONLY = {"mistral": Provider("https://api.mistral.ai/v1", "MISTRAL_API_KEY")}
-SPEECH = ["openrouter", "mistral", "openai", "groq"]     # those that can write down speech
+SPEECH_ONLY = {"mistral": Provider("https://api.mistral.ai/v1", "MISTRAL_API_KEY"), "pc": Provider("", "")}
+SPEECH = ["openrouter", "mistral", "openai", "groq", "pc"]     # those that can write down speech
+PC_EARS = "pc:moonshine-tiny"       # writes down speech on this PC, without a key: used when no other is set up
 
 
 FREE_BACKUPS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
@@ -56,7 +57,7 @@ FREE_BACKUPS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
 
 TITLES = {"deepseek": "DeepSeek", "openrouter": "OpenRouter", "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google Gemini",
           "moonshot": "Moonshot (Kimi)", "fireworks": "Fireworks", "groq": "Groq", "ollama": "Ollama", "lmstudio": "LM Studio",
-          "custom": "Other address", "mistral": "Mistral"}
+          "custom": "Other address", "mistral": "Mistral", "pc": "This PC"}
 LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 # Thinking counts against the length of the reply, so it gets room of its own.
 ROOM = {"none": 0, "minimal": 2000, "low": 4000, "medium": 8000, "high": 12000, "xhigh": 24000, "max": 24000}
@@ -214,6 +215,18 @@ def _rows(provider: str, params: dict | None = None) -> list[dict]:
     except (ValueError, KeyError, TypeError, AssertionError) as e:
         raise ModelError(f"{title} did not send its list of models ({r.status_code})", r.status_code) from e
     return rows
+
+
+def can_hear(spec: str) -> bool:
+    """Is it a transcription model that needs no key, or whose key is there?"""
+    provider, _, model = spec.partition(":")
+    return spec == PC_EARS or bool(model and provider in SPEECH and CONFIG.get(provider_of(provider).key))
+
+
+def ears() -> str:
+    """Who writes down speech, as provider:model: the one chosen in the window, else what .env says, else this PC."""
+    env = [CONFIG.get(name, "") for name in ("ZERODIVE_STT_FINAL", "ZERODIVE_STT", "ZERODIVE_STT_BACKUP")]
+    return next((x for x in ([EARS["model"]] if EARS.get("model") else env) if can_hear(x)), PC_EARS)
 
 
 def listens_live(spec: str) -> bool:

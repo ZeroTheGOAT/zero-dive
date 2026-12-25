@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-0078D4" alt="Windows">
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13">
-  <img src="https://img.shields.io/badge/unit_tests-256%2F256-2ea44f" alt="256 of 256 unit tests pass">
+  <img src="https://img.shields.io/badge/unit_tests-258%2F258-2ea44f" alt="258 of 258 unit tests pass">
   <img src="https://img.shields.io/badge/OpenDive_tasks-56%2F56-2ea44f" alt="56 of 56 OpenDive tasks in the latest run">
 </p>
 
@@ -53,7 +53,7 @@ python -m venv .venv
 copy .env.example .env
 ```
 
-1. Put one key in `.env`. DeepSeek or OpenRouter is the cheapest start. Voice needs a key from OpenRouter, Mistral, OpenAI or Groq; without one you can type.
+1. Put one key in `.env`. DeepSeek or OpenRouter is the cheapest start. Voice works without a key: a small free model then writes down your speech on your PC (32 MB, downloaded once). A transcription service, chosen by right-clicking the bar, hears names and accents better.
 2. Check everything: `.venv\Scripts\python -m zerodive doctor`
 3. Only for a model set in `.env`: `.venv\Scripts\python -m zerodive calibrate`. Models chosen in the window are checked by themselves.
 4. Double-click `ZeroDive.exe`. Keep it in this folder; for the desktop or taskbar, make a shortcut to it or pin it. `launcher\build.cmd` builds it again from [its source](launcher/ZeroDive.cs).
@@ -82,7 +82,7 @@ Measured on one Windows PC on 24 December 2026; the unit tests ran again on 25 D
 
 | Test | Result |
 |---|---|
-| Unit tests | 256/256 |
+| Unit tests | 258/258 |
 | [OpenDive](https://github.com/elreco/opendive)'s 56 published desktop tasks, real model | 55/56, then 56/56; median 4.8 s |
 | [Opensky](https://github.com/saadkamal/opensky/blob/main/docs/desktop-benchmarks.md)'s 23 everyday tasks, real model | 17/22, then after fixes 20/23 and 19/23 |
 | Clicking 100 web buttons by name | 100/100 |
@@ -107,7 +107,7 @@ Skydive streams video so the model notices changes. ZeroDive lets the PC notice 
 ## Safety and privacy
 
 - It asks before things like Send, Delete, Pay, Install or Submit, and before typing into a command window. It recognises these by words and app names, so it can miss some.
-- Names and contents of controls in the front window, titles of other open windows and sometimes a screenshot go to the model provider you choose. Your speech goes to the transcription service you choose.
+- Names and contents of controls in the front window, titles of other open windows and sometimes a screenshot go to the model provider you choose. Your speech goes to the transcription service you choose, or stays on your PC when you choose none.
 - Screenshots and sound are never saved on your PC. `logs/` does keep a text record of what you said and what it did.
 - Keys you add are kept in `.env` on your PC.
 

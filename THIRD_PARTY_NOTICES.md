@@ -31,3 +31,9 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
+
+## Moonshine Tiny
+
+- **Files:** not included; ZeroDive downloads them once into `speech_model/` when no transcription service is set up
+- **Source:** https://github.com/moonshine-ai/moonshine, converted at https://huggingface.co/onnx-community/moonshine-tiny-ONNX
+- **License:** MIT

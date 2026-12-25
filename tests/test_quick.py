@@ -133,13 +133,13 @@ def test_without_the_live_service_the_careful_one_is_not_held_up(monkeypatch):
     assert len(got) == 2
 
 
-def test_nothing_is_written_down_on_this_pc(monkeypatch):
+def test_no_large_speech_model_is_needed(monkeypatch):
     import sys
     from pathlib import Path
 
     import zerodive.voice
     code = Path(zerodive.voice.__file__).read_text(encoding="utf-8").lower()
-    assert not [x for x in ("whisper", "parakeet", "onnx_asr", "huggingface") if x in code]
+    assert not [x for x in ("whisper", "parakeet", "onnx_asr") if x in code]
     zerodive.voice.SpeechGate()(np.zeros(512, "float32"))        # the detector comes with ZeroDive
     assert "faster_whisper" not in sys.modules and "ctranslate2" not in sys.modules
     with pytest.raises(ValueError):
@@ -459,6 +459,37 @@ def test_a_transcriber_chosen_in_the_window_is_the_only_one_that_hears(monkeypat
     assert found["careful"].model == "mistralai/voxtral-small-transcribe-3-1" and not found["live"] and not found["backup"]
     assert voice.service("mistral:x") is None                      # no key
     assert models.speech_title(models.EARS["model"]) == "Voxtral Small Transcribe 3.1"
+
+
+def test_without_a_key_this_pc_writes_down_speech(monkeypatch):
+    from zerodive import voice
+    monkeypatch.setattr(models, "EARS", {})
+    monkeypatch.setattr(voice, "EARS", models.EARS)
+    for name in ("OPENROUTER_API_KEY", "MISTRAL_API_KEY", "OPENAI_API_KEY", "GROQ_API_KEY", "ZERODIVE_STT", "ZERODIVE_STT_BACKUP", "ZERODIVE_STT_FINAL"):
+        monkeypatch.setitem(models.CONFIG, name, "")
+    assert isinstance(voice.services()["careful"], voice.OnPC) and models.ears() == models.PC_EARS
+    monkeypatch.setitem(models.CONFIG, "ZERODIVE_STT", "openrouter:a/b")            # chosen, but its key is missing
+    assert isinstance(voice.services()["careful"], voice.OnPC) and models.ears() == models.PC_EARS
+    assert not any(voice.services("openrouter:a/b").values())                      # trying that one must say so instead
+    monkeypatch.setitem(models.CONFIG, "OPENROUTER_API_KEY", "k")
+    assert isinstance(voice.services()["careful"], voice.Careful) and models.ears() == "openrouter:a/b"
+    models.EARS["model"] = models.PC_EARS                                          # chosen in the window, although there is a key
+    found = voice.services()
+    assert isinstance(found["careful"], voice.OnPC) and not found["live"] and not found["backup"]
+    assert models.speech_title(models.ears()) == "Moonshine Tiny"
+
+
+def test_a_damaged_speech_model_is_not_used(monkeypatch, tmp_path):
+    import contextlib
+    from zerodive import voice
+
+    class Answer:
+        raise_for_status = lambda self: None
+        iter_bytes = lambda self: iter([b"not ", b"the model"])
+    monkeypatch.setattr("httpx.stream", lambda *a, **k: contextlib.nullcontext(Answer()))
+    monkeypatch.setattr(voice.OnPC, "FOLDER", tmp_path / "speech")
+    ear = voice.OnPC()
+    assert "damaged" in ear.check() and not ear.here() and not list((tmp_path / "speech").iterdir())
 
 
 def test_only_models_that_write_down_speech_are_offered(monkeypatch):

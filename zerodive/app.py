@@ -16,12 +16,12 @@ import tkinter as tk
 
 from PIL import Image, ImageDraw, ImageTk
 
-from . import ink, win32
+from . import ink, models, win32
 from .agent import NEW_CHAT_ASKED, NEW_WORDS, NO_REQUEST, NOT_MEANT, Agent, simple_command, wants_answer
 from .allow import ALWAYS
 from .eyes import Eyes
 from .hands import Hands
-from .models import CHOICE, CONFIG, EARS, ROOT, TITLES, Model, ModelError, calibrate
+from .models import CHOICE, EARS, ROOT, TITLES, Model, ModelError, calibrate
 from .overlay import Overlay, click_through, hide_from_capture, never_active
 from .panel import Panel
 from .voice import STOP_WORDS, permission, plain
@@ -331,7 +331,7 @@ class App:
     # --- another transcriber ----------------------------------------------------------------
     def hearing(self) -> str:
         """Who writes down speech, as provider:model."""
-        return EARS.get("model") or CONFIG.get("ZERODIVE_STT_FINAL") or CONFIG.get("ZERODIVE_STT", "")
+        return models.ears()
 
     def try_ears(self, spec: str, title: str, done) -> None:
         """Let it hear one second of nothing. Only one that answers replaces the one in use."""
@@ -960,8 +960,15 @@ class App:
     # --- voice and hotkey -------------------------------------------------------------------
     def _load_voice(self) -> None:
         try:
-            from .voice import services
-            ear = self._new_ear(services())
+            from .voice import OnPC, services
+            found = services()
+            own = found["careful"]
+            if isinstance(own, OnPC):              # have it ready before the first word
+                if not own.here():
+                    self.ui.put(lambda: self._add("step", "Downloading the speech model for this PC, only this once (32 MB)\u2026"))
+                if problem := own.check():
+                    raise RuntimeError(f"the speech model could not be made ready ({problem})")
+            ear = self._new_ear(found)
         except Exception as e:  # noqa: BLE001 - typing still works
             message = f"Voice is not available: {type(e).__name__}: {str(e)[:200]}"
             self.want_voice = False

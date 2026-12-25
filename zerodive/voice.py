@@ -4,12 +4,14 @@ Whether somebody speaks is decided on this PC. The sound of what was said (never
 service chosen in the window, and to no other. When none was chosen there, .env decides: ZERODIVE_STT, a live service or one that gets
 finished sentences; ZERODIVE_STT_BACKUP for sentences that a live one did not answer; ZERODIVE_STT_FINAL to write
 down every finished sentence once more.
-Nothing is written down on this PC: when neither answers, the user is told. ZeroDive stores no sound.
+Without a key for any of them, a small model writes it down on this PC, and no sound leaves it. When nobody answers,
+the user is told. ZeroDive stores no sound.
 """
 from __future__ import annotations
 
 import base64
 import difflib
+import hashlib
 import io
 import json
 import queue
@@ -24,7 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from .allow import grants
-from .models import CONFIG, EARS, TITLES, _reason, address, listens_live, provider_of
+from .models import CONFIG, EARS, PC_EARS, ROOT, _reason, address, can_hear, listens_live
 
 RATE, BLOCK = 16000, 512         # 32 ms per block
 PHANTOMS = {"thank you", "thanks", "thanks for watching", "thank you for watching", "you", "bye", "bye bye"}
@@ -444,22 +446,131 @@ class Careful:
         return None
 
 
-def service(spec: str) -> Live | Careful | None:
+class OnPC:
+    """Moonshine Tiny, a small English speech model, on the processor of this PC: no key, no cost, and no sound leaves the PC.
+
+    It is used like `Careful`. Its files (32 MB) are downloaded once, when it is first needed.
+    """
+
+    URL = "https://huggingface.co/onnx-community/moonshine-tiny-ONNX/resolve/a6da1241cd305dcd64eab1edbd615f2bb9aabb95/"
+    FILES = {"onnx/encoder_model_quantized.onnx": "c6fc4b7bc5af75c0591fd157a1f3829b533d18e9769a888fd95a62e470dd4f4a",
+             "onnx/decoder_model_merged_quantized.onnx": "eed87831c3a6103534aae7d47a5d485025c659a1323901513961c39fe8a1a367",
+             "tokenizer.json": "7b913404bdd039af4756783218af4440bc07fb7d6d8258d677e34f95b3ec416f"}
+    FOLDER = ROOT / "speech_model"
+    START, END = 1, 2                    # the tokens around a sentence
+
+    def __init__(self):
+        self.model, self.provider, self.problem = PC_EARS.partition(":")[2], "pc", ""
+        self._net = None
+        self._one = threading.Lock()
+
+    def here(self) -> bool:
+        return all((self.FOLDER / Path(name).name).exists() for name in self.FILES)
+
+    def _download(self) -> None:
+        import httpx
+        self.FOLDER.mkdir(exist_ok=True)
+        for name, digest in self.FILES.items():
+            path = self.FOLDER / Path(name).name
+            if path.exists():
+                continue
+            part, seen = path.with_suffix(".part"), hashlib.sha256()
+            with httpx.stream("GET", self.URL + name, follow_redirects=True, timeout=30) as r, part.open("wb") as f:
+                r.raise_for_status()
+                for piece in r.iter_bytes():
+                    seen.update(piece)
+                    f.write(piece)
+            if seen.hexdigest() != digest:
+                part.unlink()
+                raise ValueError("the downloaded speech model is damaged")
+            part.replace(path)           # only a complete file gets its real name
+
+    def _load(self) -> None:
+        if self._net:
+            return
+        if not self.here():
+            self._download()
+        import onnxruntime as ort
+        options = ort.SessionOptions()
+        options.intra_op_num_threads, options.log_severity_level = 2, 4
+        encoder, decoder = (ort.InferenceSession(str(self.FOLDER / Path(name).name), sess_options=options, providers=["CPUExecutionProvider"])
+                            for name in list(self.FILES)[:2])
+        known = json.loads((self.FOLDER / "tokenizer.json").read_text("utf-8"))
+        special = {x["id"] for x in known["added_tokens"]}
+        letters = {}
+        for piece, n in known["model"]["vocab"].items():
+            byte = re.fullmatch(r"<0x([0-9A-F]{2})>", piece)
+            letters[n] = bytes([int(byte[1], 16)]) if byte else b"" if n in special else piece.replace("\u2581", " ").encode()
+        self._net = encoder, decoder, letters
+
+    def warm(self) -> None:
+        with self._one:
+            try:
+                self._load()
+            except Exception as e:  # noqa: BLE001 - said when the sentence is there
+                self.problem = f"{type(e).__name__}: {e}"
+
+    def check(self) -> str:
+        """What is wrong with it, or nothing. Downloads the model when it is not here yet."""
+        return "" if self(np.zeros(RATE, "float32")) is not None else self.problem
+
+    def __call__(self, sound: np.ndarray, names: list[str] = (), wanted=lambda: True) -> str | None:
+        """The words, "" when there are none, or None when it does not work. It cannot be told which names to expect."""
+        with self._one:
+            if not wanted():
+                return None
+            try:
+                self._load()
+                sound = sound.astype("float32")
+                sound = sound * (0.9 / max(float(np.abs(sound).max(initial=0)), 0.01))     # quiet speech is heard badly
+                text = self._read(sound)
+                if not text:             # now and then it hears nothing in clear speech; a moment of silence in front helps
+                    text = self._read(np.concatenate([np.zeros(RATE // 10, "float32"), sound]))
+                self.problem = ""
+                return text
+            except Exception as e:  # noqa: BLE001 - no internet for the download, or a broken file
+                self.problem = f"{type(e).__name__}: {str(e)[:160]}"
+                return None
+
+    def _read(self, sound: np.ndarray) -> str:
+        encoder, decoder, letters = self._net
+        heard = encoder.run(None, {"input_values": sound[None]})[0]
+        outs = [x.name for x in decoder.get_outputs()]
+        past = {x.name: np.zeros((1, x.shape[1], 0, x.shape[3]), "float32") for x in decoder.get_inputs() if x.name.startswith("past")}
+        token, found = self.START, []
+        for n in range(int(len(sound) / RATE * 6.5) + 8):        # nobody speaks faster; without an end it could repeat itself
+            out = dict(zip(outs, decoder.run(None, {"input_ids": np.array([[token]], "int64"), "encoder_hidden_states": heard,
+                                                    "use_cache_branch": np.array([n > 0]), **past})))
+            token = int(out["logits"][0, -1].argmax())
+            if token == self.END:
+                break
+            found.append(token)
+            for name in past:
+                if n == 0 or ".decoder." in name:                # what it heard stays the same after the first step
+                    past[name] = out[name.replace("past_key_values", "present")]
+        return re.sub(r"\s+", " ", b"".join(letters.get(x, b"") for x in found).decode("utf-8", "ignore")).strip()
+
+
+def service(spec: str) -> Live | Careful | OnPC | None:
     """'openrouter:mistralai/voxtral-small-transcribe-3-1'. None without a model or its key."""
-    provider, _, model = spec.partition(":")
-    if not model or provider not in TITLES or not CONFIG.get(provider_of(provider).key):
+    if not can_hear(spec):
         return None
+    if spec == PC_EARS:
+        return OnPC()
+    provider, _, model = spec.partition(":")
     return Live(model, CONFIG["OPENROUTER_API_KEY"]) if listens_live(spec) else Careful(model, provider)
 
 
 def services(spec: str = "") -> dict:
-    """What the ear needs, for this model, for the one chosen in the window, or for what .env says."""
+    """What the ear needs, for this model, for the one chosen in the window, or for what .env says. Without any of them, this PC listens."""
     chosen = spec or EARS.get("model", "")
     first = service(chosen or CONFIG.get("ZERODIVE_STT", ""))
-    found = {"live": first if isinstance(first, Live) else None, "careful": first if isinstance(first, Careful) else None, "backup": None}
+    found = {"live": first if isinstance(first, Live) else None, "careful": first if isinstance(first, (Careful, OnPC)) else None, "backup": None}
     if not chosen:                       # a service chosen in the window is the only one that hears anything
         final, backup = (service(CONFIG.get(name, "")) for name in ("ZERODIVE_STT_FINAL", "ZERODIVE_STT_BACKUP"))
         found.update(careful=final or found["careful"], backup=backup)
+    if not spec and not any(found.values()):
+        found["careful"] = OnPC()
     return found
 
 

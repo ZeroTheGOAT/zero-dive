@@ -44,7 +44,7 @@ if __name__ == "__main__":
     got: list[tuple[float, str]] = []
     t = time.perf_counter()
     models.load_env()
-    found = services()                   # the online service in use hears synthetic voices
+    found = services(models.PC_EARS if "--pc" in sys.argv else "")      # --pc: the model on this PC, instead of the one in use
     live, careful = found["live"], found["careful"]
     LINES += ["Can you minimize Claude Code?", "Where is MiniMax Code?", "Close Brave.", "Minimize all the screens."]
 
