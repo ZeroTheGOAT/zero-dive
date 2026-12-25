@@ -1,10 +1,11 @@
-"""Shapes that look drawn by hand, and a small wrapper around GDI+ (part of Windows) that paints them smoothly."""
+"""Shapes that look drawn by hand, and a small wrapper around GDI+ (part of Windows) that paints them smoothly. For a Mac see mac_ink.py."""
 from __future__ import annotations
 
 import ctypes
 import ctypes.wintypes as w
 import math
 import random
+import sys
 from ctypes import byref, c_float, c_int, c_uint, c_void_p
 
 Point = tuple[float, float]
@@ -124,7 +125,18 @@ class _Blend(ctypes.Structure):
     _fields_ = [("op", ctypes.c_byte), ("flags", ctypes.c_byte), ("alpha", ctypes.c_ubyte), ("format", ctypes.c_byte)]
 
 
-class Canvas:
+class Shapes:
+    """What both canvases can do with their own line()."""
+
+    def ink(self, points: list[Point], colour: int, width: float, alpha: float = 1.0) -> None:
+        """A pen line with a soft glow, and a thin dark edge so it shows on any background."""
+        edge = 0xFFFFFF if colour == COLOURS["black"] else 0
+        for extra, tone, strength in ((3.6, colour, 34), (2.3, colour, 60), (1.45, edge, 90)):
+            self.line(points, tone, width * extra, int(strength * alpha))
+        self.line(points, colour, width, int(255 * alpha))
+
+
+class Canvas(Shapes):
     """A transparent picture the size of the screen, shown through a window that lets every click through."""
 
     def __init__(self, x: int, y: int, width: int, height: int):
@@ -191,13 +203,6 @@ class Canvas:
         self.g.GdipDrawLines(self.on, pen, flat, len(points))
         self.g.GdipDeletePen(pen)
 
-    def ink(self, points: list[Point], colour: int, width: float, alpha: float = 1.0) -> None:
-        """A pen line with a soft glow, and a thin dark edge so it shows on any background."""
-        edge = 0xFFFFFF if colour == COLOURS["black"] else 0
-        for extra, tone, strength in ((3.6, colour, 34), (2.3, colour, 60), (1.45, edge, 90)):
-            self.line(points, tone, width * extra, int(strength * alpha))
-        self.line(points, colour, width, int(255 * alpha))
-
     def _font(self, size: int):
         if size not in self.fonts:
             self.fonts[size] = c_void_p()
@@ -246,3 +251,7 @@ class Canvas:
         self.g.GdipDeletePath(path)
         self.g.GdipDeletePen(pen)
         self.g.GdipDeleteBrush(brush)
+
+
+if sys.platform == "darwin":
+    from .mac_ink import Canvas  # noqa: E402, F811 - the same, painted by the Mac

@@ -11,9 +11,16 @@ def test_memory_keeps_order_and_recent_steps():
 
 
 def test_memory_stays_small_and_keeps_the_newest():
-    chat = [Turn(f"task {i} " + "x" * 300, "done", "y" * 300, ["z" * 100] * 10) for i in range(200)]
+    chat = [Turn(f"task {i} " + "x" * 300, "done", "y" * 300, ["z" * 100] * 10) for i in range(2000)]
     text = remember(chat)
-    assert len(text) < 13000 and "task 199" in text and "task 0 " not in text
+    assert len(text) < 365_000 and "task 1999" in text and "task 0 " not in text
+
+
+def test_a_long_evening_is_remembered_completely():
+    chat = [Turn(f"task {i} " + "x" * 300, "done", f"answer {i}", [f"step {i}.{n}" for n in range(40)]) for i in range(200)]
+    text = remember(chat)
+    assert all(f"task {i} " in text and f"step {i}.0" in text and f"step {i}.39" in text for i in range(200))
+    assert remember(chat[:100]) == text[:len(remember(chat[:100]))]      # it only grows at the end
 
 
 def test_label_is_on_screen_and_off_the_control():

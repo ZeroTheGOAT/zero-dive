@@ -37,3 +37,9 @@ SOFTWARE.
 - **Files:** not included; ZeroDive downloads them once into `speech_model/` when no transcription service is set up
 - **Source:** https://github.com/moonshine-ai/moonshine, converted at https://huggingface.co/onnx-community/moonshine-tiny-ONNX
 - **License:** MIT
+
+## Kokoro
+
+- **Files:** not included; ZeroDive downloads them once into `voice_model/` for its natural voice
+- **Source:** https://huggingface.co/hexgrad/Kokoro-82M, converted at https://github.com/k2-fsa/sherpa-onnx
+- **License:** Apache 2.0

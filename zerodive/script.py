@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 VERBS = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "turn", "hover", "wait",
-         "expect", "mark", "draw", "write", "erase", "look", "goal", "say", "ask", "ignore", "done"}
+         "expect", "mark", "draw", "write", "erase", "undo", "look", "goal", "say", "ask", "ignore", "done"}
 ALIASES = {"dblclick": "doubleclick", "double_click": "doubleclick", "right_click": "rightclick", "key": "press",
            "hotkey": "press", "launch": "open", "activate": "focus", "screenshot": "look", "answer": "done",
            "finish": "done", "point": "mark", "sketch": "draw", "clear": "erase", "minimise": "minimize", "maximise": "maximize", "quit": "close",
@@ -13,7 +13,7 @@ ALIASES = {"dblclick": "doubleclick", "double_click": "doubleclick", "right_clic
 _TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|#(\d+)|(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)|(=+|[^\s"#=]+|\S)')
 _ROLES = {"button", "checkbox", "combobox", "edit", "link", "listitem", "menuitem", "radio", "slider", "spinner",
           "tab", "treeitem", "cell", "document", "text", "image", "header", "seen", "taskbar", "minimize", "maximize", "close"}
-_PLACES = re.compile(r"\b(?:(top|bottom|upper|lower)[\s-]*(left|right)|(top|bottom|left|right|middle|cent(?:er|re)|lowest|highest|upper|lower)|(task[\s-]?bar))\b", re.I)
+_PLACES = re.compile(r"\b(?:(top|bottom|upper|lower)[\s-]*(left|right)|(top|bottom|left|right|middle|cent(?:er|re)|lowest|highest|upper|lower)|(task[\s-]?bar|dock))\b", re.I)
 
 
 SHAPES = {"circle": "circle", "loop": "circle", "ellipse": "circle", "oval": "circle", "ring": "circle", "box": "box", "rectangle": "box",
@@ -190,7 +190,7 @@ def parse(line: str) -> Action | None:
         words = str(tokens[0][1]) if tokens and tokens[0][0] == "str" else rest.strip().strip('"')
         words = re.sub(r"^window\s+", "", words)
         return Action(verb, text="" if words.lower() in ("it", "this", "that", "window", "this window") else words, raw=raw)
-    if verb in ("look", "erase", "ignore"):
+    if verb in ("look", "erase", "undo", "ignore"):
         return Action(verb, raw=raw)
     if verb == "hover":                      # hover taskbar | hover bottom left | hover left 200 | hover #4 slowly
         slow = 1 if any(t[0] == "word" and t[1].lower() in ("slow", "slowly") for t in tokens) else 0

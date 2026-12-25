@@ -8,6 +8,7 @@ import os
 import random
 import re
 import statistics
+import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
@@ -57,7 +58,7 @@ FREE_BACKUPS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
 
 TITLES = {"deepseek": "DeepSeek", "openrouter": "OpenRouter", "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google Gemini",
           "moonshot": "Moonshot (Kimi)", "fireworks": "Fireworks", "groq": "Groq", "ollama": "Ollama", "lmstudio": "LM Studio",
-          "custom": "Other address", "mistral": "Mistral", "pc": "This PC"}
+          "custom": "Other address", "mistral": "Mistral", "pc": "This Mac" if sys.platform == "darwin" else "This PC"}
 LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 # Thinking counts against the length of the reply, so it gets room of its own.
 ROOM = {"none": 0, "minimal": 2000, "low": 4000, "medium": 8000, "high": 12000, "xhigh": 24000, "max": 24000}
@@ -206,7 +207,7 @@ def _rows(provider: str, params: dict | None = None) -> list[dict]:
     try:
         r = httpx.get(url + "/models", headers=headers, params={"limit": 1000} if provider == "anthropic" else params, timeout=20)
     except httpx.HTTPError as e:
-        raise ModelError(f"{title} is not running on this PC" if provider in ("ollama", "lmstudio") else f"could not reach {title}") from e
+        raise ModelError(f"{title} is not running on this computer" if provider in ("ollama", "lmstudio") else f"could not reach {title}") from e
     if r.status_code in (400, 401, 403):
         raise ModelError(f"{title} did not accept the key", 401)
     try:
@@ -341,7 +342,7 @@ class Model:
         if SETTINGS.exists():
             saved = json.loads(SETTINGS.read_text(encoding="utf-8")).get(f"{self.provider}:{self.name}", {})
         self.scale, self.swap = saved.get("scale", "1000"), saved.get("swap", False)
-        self.calibrated = bool(saved)
+        self.calibrated = saved.get("checked") == 2      # an older check used other instructions than a real task
 
     def _switches(self, p: Provider, effort: str) -> dict:
         """How this provider wants to hear the thinking effort. Without one: thinking off, where that is possible."""
@@ -373,7 +374,7 @@ class Model:
     def save_scale(self, scale: str, swap: bool) -> None:
         self.scale, self.swap, self.calibrated = scale, swap, True
         data = json.loads(SETTINGS.read_text(encoding="utf-8")) if SETTINGS.exists() else {}
-        data[f"{self.provider}:{self.name}"] = {"scale": scale, "swap": swap}
+        data[f"{self.provider}:{self.name}"] = {"scale": scale, "swap": swap, "checked": 2}
         SETTINGS.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     def stream(self, system: str, text: str, image: str = "", max_tokens: int = 1200, tries: int = 4,
@@ -504,38 +505,46 @@ COORDS = {"1000": "x and y each run from 0 to 1000 across the picture", "px": "x
 
 
 def calibrate(model: Model) -> tuple[bool, str]:
-    """Models disagree on how to write a position. Show dots at known places and see which reading fits."""
+    """Models disagree on how to write a position. Show dots at known places, with the same instructions as in a real task, because with a
+    short question some models answer well and then mix up pixels and thousandths at work. Take the way that fits best."""
     from PIL import Image, ImageDraw
-    size, rnd = (1280, 720), random.Random(11)
-    places = [(rnd.randint(80, 1200), rnd.randint(60, 660)) for _ in range(6)]
 
-    def ask(place):
-        x, y = place
+    from .agent import SYSTEM, prompt_for
+    size, rnd = (1600, 900), random.Random(11)
+    places = [(rnd.randint(100, 1500), rnd.randint(80, 820)) for _ in range(6)]
+    window = 'Window in front: "Picture" (viewer.exe)\n#1 button "Minimize"\n#2 button "Close"'
+
+    def ask(job):
+        way, (x, y) = job
         im = Image.new("RGB", size, "#e9edf2")
-        ImageDraw.Draw(im).ellipse((x - 11, y - 11, x + 11, y + 11), fill="#d22")
+        ImageDraw.Draw(im).ellipse((x - 14, y - 14, x + 14, y + 14), fill="#d22")
         buf = io.BytesIO()
         im.save(buf, "JPEG", quality=92)
         try:
-            reply = "".join(model.stream(f"You find things in pictures. {COORDS['1000']}. Reply with only: x,y",
-                                         "Where is the centre of the red dot?", base64.b64encode(buf.getvalue()).decode(), 300, tries=2))
+            reply = "".join(model.stream(SYSTEM.replace("{coords}", COORDS[way]),
+                                         prompt_for("", "Click the red ball at its x,y", "", "", window, size if way == "px" else True),
+                                         base64.b64encode(buf.getvalue()).decode(), 300, tries=2))
         except ModelError:
             return None
-        m = re.search(r"(-?\d+(?:\.\d+)?)\D+?(-?\d+(?:\.\d+)?)", reply)
-        return m and (place, (float(m[1]), float(m[2])))
-    with ThreadPoolExecutor(3) as pool:
-        got = [x for x in pool.map(ask, places) if x]
-    if len(got) < 4:
-        return False, "this model did not give usable positions"
+        m = re.search(r"(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)", reply)
+        return m and (way, (x, y), (float(m[1]), float(m[2])))
+    with ThreadPoolExecutor(4) as pool:
+        got = [x for x in pool.map(ask, [(way, place) for way in ("px", "1000") for place in places]) if x]
     best = None
-    for scale, (w, h) in {"1000": (1000, 1000), "px": size, "1": (1, 1)}.items():
+    for way, scale, (w, h) in (("px", "px", size), ("1000", "1000", (1000, 1000)), ("1000", "1", (1, 1))):
+        mine = [(place, said) for asked, place, said in got if asked == way]
+        if len(mine) < 4:
+            continue
         for swap in (False, True):
             errors = []
-            for (x, y), (a, b) in got:
+            for (x, y), (a, b) in mine:
                 a, b = (b, a) if swap else (a, b)
                 errors.append(max(abs(a / w * size[0] - x), abs(b / h * size[1] - y)))
-            found = (statistics.median(errors), max(errors), scale, swap)
+            found = (statistics.mean(min(e, 200) for e in errors), statistics.median(errors), max(errors), scale, swap)
             best = min(best or found, found)
-    median, worst, scale, swap = best
+    if not best:
+        return False, "this model did not give usable positions"
+    _, median, worst, scale, swap = best
     if median > 25:
         return False, f"positions are off by {median:.0f} px"
     model.save_scale(scale, swap)

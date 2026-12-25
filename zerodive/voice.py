@@ -16,6 +16,7 @@ import io
 import json
 import queue
 import re
+import sys
 import threading
 import time
 import wave
@@ -26,6 +27,7 @@ from pathlib import Path
 import numpy as np
 
 from .allow import grants
+from . import natural
 from .models import CONFIG, EARS, PC_EARS, ROOT, _reason, address, can_hear, listens_live
 
 RATE, BLOCK = 16000, 512         # 32 ms per block
@@ -41,6 +43,18 @@ NO = {"no", "nope", "no thanks", "don't", "do not", "deny", "no don't", "don't d
 
 def plain(text: str) -> str:
     return re.sub(r"\s+", " ", re.sub(r"[^\w' ]+", " ", text.replace("\u2019", "'"))).strip().lower()
+
+
+_STOP = re.compile(r"(?:(?:(?:ok|okay|no|hey|wait|so|please|just|now|zero ?dive|i said|you can|you should|can you|could you) )*"
+                   r"(?:stop|cancel|abort|never ?mind)"
+                   r"(?: (?:it|that|this|everything|(?:playing|doing)(?: (?:it|that|this))?|(?:(?:playing|doing) )?(?:the|this|that) (?:test|game|task)))?"
+                   r"(?: (?:now|right now|please|already|zero ?dive))*(?: |$))+")
+
+
+def means_stop(text: str) -> bool:
+    """"Okay, stop it. You can stop." is a stop too, but "stop the music" and "don't stop" are not."""
+    words = plain(text)
+    return words in STOP_WORDS or bool(_STOP.fullmatch(words))
 
 
 _FILL = set("please uh um well just now it that this thanks thank you so oh the a zerodive".split())
@@ -939,44 +953,117 @@ class Ear:
 
 
 class Mouth:
-    """Windows' built-in voice. Tells the ear what it says, so ZeroDive does not obey itself."""
+    """A natural voice, or the built-in one of Windows or macOS until that is ready and whenever it fails.
+    Tells the ear what it says, so ZeroDive does not obey itself."""
 
-    def __init__(self, ear: Ear | None = None):
+    MORE = "The rest is in the window."
+
+    def __init__(self, ear: Ear | None = None, voice: str = natural.DEFAULT):
         self.ear = ear
         self.enabled = True
+        self.more = self.MORE
+        self.voice = voice if voice in natural.VOICES else natural.BUILT_IN
+        self.natural = natural.Kokoro()
         self._lines: queue.Queue = queue.Queue()
         self._hush = threading.Event()
         threading.Thread(target=self._run, daemon=True).start()
 
-    def say(self, text: str) -> None:
+    def say(self, text: str, whole: bool = False) -> None:
         text = re.sub(r"\s+", " ", text).strip()
         if text and self.enabled:
-            self._lines.put(text if len(text) <= 260 else text[:260].rsplit(" ", 1)[0] + ". The rest is in the window.")
+            self._lines.put(text if whole or len(text) <= 260 else text[:260].rsplit(" ", 1)[0] + f". {self.more}")
+
+    def prepare(self) -> None:
+        """Get the natural voice ready in the background. Without it, the built-in one speaks."""
+        if self.enabled and self.voice != natural.BUILT_IN and not self.natural.ready:
+            def work():
+                problem = self.natural.prepare()
+                if problem:
+                    print("the built-in voice speaks:", problem)
+            threading.Thread(target=work, daemon=True).start()
 
     def hush(self) -> None:
         while not self._lines.empty():
             self._lines.get_nowait()
         self._hush.set()
 
-    def _run(self) -> None:
+    def _windows(self):
         import comtypes
         import comtypes.client
         comtypes.CoInitialize()
         voice = comtypes.client.CreateObject("SAPI.SpVoice")
         voice.Rate = 2
+
+        def speak(text: str) -> None:
+            voice.Speak(text, 1 | 2 | 16)  # in the background, replacing what is being said, as plain text
+            while not voice.WaitUntilDone(50):
+                if self._hush.is_set() or not self.enabled:
+                    voice.Speak("", 1 | 2)
+                    break
+        return speak
+
+    def _mac(self):
+        import subprocess
+
+        def speak(text: str) -> None:
+            talk = subprocess.Popen(["/usr/bin/say", "-r", "210", "-f", "-"], stdin=subprocess.PIPE)
+            talk.stdin.write(text.encode("utf-8"))
+            talk.stdin.close()
+            while talk.poll() is None:
+                if self._hush.wait(0.05) or not self.enabled:
+                    talk.terminate()
+                    talk.wait()
+        return speak
+
+    @staticmethod
+    def _play(sound: np.ndarray, stopped) -> None:
+        if sys.platform == "darwin":     # afplay uses the speakers or headphones of this moment; sounddevice those of the start
+            import os
+            import subprocess
+            import tempfile
+            handle, name = tempfile.mkstemp(".wav")
+            try:
+                with os.fdopen(handle, "wb") as f, wave.open(f, "wb") as w:
+                    w.setnchannels(1)
+                    w.setsampwidth(2)
+                    w.setframerate(natural.RATE)
+                    w.writeframes((np.clip(sound, -1, 1) * 32767).astype("<i2").tobytes())
+                talk = subprocess.Popen(["/usr/bin/afplay", name])
+                while talk.poll() is None:
+                    if stopped():
+                        talk.terminate()
+                        talk.wait()
+                    time.sleep(0.03)
+                if talk.returncode > 0:
+                    raise OSError("afplay could not play it")
+            finally:
+                os.unlink(name)
+            return
+        import sounddevice as sd
+        step = natural.RATE // 25        # 40 ms
+        with sd.OutputStream(samplerate=natural.RATE, channels=1, dtype="float32", latency=0.12) as out:
+            for at in range(0, len(sound), step):
+                if stopped():
+                    out.abort()
+                    return
+                out.write(np.ascontiguousarray(sound[at:at + step, None], "float32"))
+
+    def _run(self) -> None:
+        built_in = self._mac() if sys.platform == "darwin" else self._windows()
+        stopped = lambda: self._hush.is_set() or not self.enabled
         while True:
             text = self._lines.get()
             self._hush.clear()
             if not self.enabled:
                 continue
             try:
-                if self.ear:
-                    self.ear.zerodive_says(text)
-                voice.Speak(text, 1 | 2 | 16)  # in the background, replacing what is being said, as plain text
-                while not voice.WaitUntilDone(50):
-                    if self._hush.is_set() or not self.enabled:
-                        voice.Speak("", 1 | 2)
-                        break
+                says = lambda whole=text: self.ear and self.ear.zerodive_says(whole)
+                rest = text
+                if self.voice != natural.BUILT_IN and self.natural.ready and natural.readable(text):
+                    rest = self.natural.speak(text, self.voice, stopped, says, self._play)
+                if rest and not stopped():
+                    says()
+                    built_in(rest)
             except Exception as e:  # noqa: BLE001
                 print("could not speak:", type(e).__name__)
             if self.ear:

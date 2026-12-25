@@ -1,1 +1,1 @@
-"""ZeroDive: a desktop agent for Windows that works with any model."""
+"""ZeroDive: a desktop agent for Windows and macOS that works with any model."""

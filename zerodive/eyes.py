@@ -1,6 +1,6 @@
-"""What is on screen: pixels, plus the real controls Windows knows about.
+"""What is on screen: pixels, plus the real controls the system knows about.
 
-Control reading runs in its own process. One frozen app can block a UI Automation call for seconds;
+Control reading runs in its own process. One frozen app can block such a call for seconds;
 isolating it means ZeroDive can give up on time and restart the reader.
 """
 from __future__ import annotations
@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from . import win32
+from .system import MAC, desktop
 
 ROLES = {
     50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit", 50005: "link", 50006: "image",
@@ -31,7 +31,7 @@ class Control:
     id: int
     role: str
     name: str
-    rect: win32.Rect
+    rect: desktop.Rect
     value: str = ""
     state: str = ""          # "on", "off", "selected", "expanded", ...
     enabled: bool = True
@@ -52,7 +52,7 @@ class Control:
 
 @dataclass
 class Scene:
-    window: win32.Window | None
+    window: desktop.Window | None
     controls: list[Control] = field(default_factory=list)
     truncated: bool = False
     readable: bool = True    # False when the app did not answer in time
@@ -68,6 +68,11 @@ class Scene:
     def signature(self) -> tuple:
         win = (self.window.hwnd, self.window.title) if self.window else None
         return win, frozenset(c.signature() for c in self.controls)
+
+
+def hides(scene: Scene) -> bool:
+    """Does the window keep its controls to itself, as Blender and games do? Then only a picture shows what is in it."""
+    return not scene.readable or sum(c.role in ACTIONABLE and bool(c.name) for c in scene.controls) < 8
 
 
 def labels(controls: list[Control]) -> dict[int, str]:
@@ -150,7 +155,7 @@ def _reader(conn) -> None:
 
     while True:
         try:
-            token, hwnds, limit = conn.recv()
+            token, hwnds, limit, _ = conn.recv()
         except (EOFError, OSError):
             return
         out: list = []
@@ -169,9 +174,13 @@ class ControlReader:
         self._start()
 
     def _start(self) -> None:
+        if MAC:
+            from .mac_reader import reader
+        else:
+            reader = _reader
         ctx = mp.get_context("spawn")
         self._conn, child = ctx.Pipe()
-        self._proc = ctx.Process(target=_reader, args=(child,), daemon=True)
+        self._proc = ctx.Process(target=reader, args=(child,), daemon=True)
         self._proc.start()
         child.close()
         self._ready = False
@@ -189,6 +198,8 @@ class ControlReader:
 
     def read(self, hwnds: list[int], timeout: float = 0.6, limit: int = 1500):
         self._wait_ready()
+        if MAC:
+            timeout = max(timeout, 1.5)      # a Mac tells about its controls more slowly
         if self._busy_since:
             if time.perf_counter() - self._busy_since > 3:
                 self._proc.terminate()
@@ -201,7 +212,7 @@ class ControlReader:
                 if self._busy_since:
                     return None
         self._token += 1
-        self._conn.send((self._token, hwnds, limit))
+        self._conn.send((self._token, hwnds, limit, timeout))
         end = time.perf_counter() + timeout
         while (left := end - time.perf_counter()) > 0:
             if self._conn.poll(left):
@@ -222,7 +233,7 @@ class Screen:
         self._origin = (0, 0)
         import mss
         self._mss = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
-        if len(self._mss.monitors) == 2:  # one real monitor: the fast path covers everything
+        if not MAC and len(self._mss.monitors) == 2:  # one real monitor: the fast path covers everything
             try:
                 import dxcam
                 self._cam = dxcam.create(output_color="RGB")
@@ -245,7 +256,9 @@ class Screen:
         self._last = np.asarray(shot)[:, :, 2::-1].copy()
         return self._last
 
-    def crop(self, rect: win32.Rect) -> tuple[np.ndarray, win32.Rect]:
+    def crop(self, rect: desktop.Rect) -> tuple[np.ndarray, desktop.Rect]:
+        if MAC:
+            return self._part(rect)
         img = self.frame()
         ox, oy = self._origin
         h, wd = img.shape[:2]
@@ -255,10 +268,19 @@ class Screen:
             l, t, r, b = 0, 0, wd, h
         return img[t:b, l:r], (l + ox, t + oy, r + ox, b + oy)
 
-    def thumb(self, rect: win32.Rect) -> np.ndarray:
+    def _part(self, rect: desktop.Rect) -> tuple[np.ndarray, desktop.Rect]:
+        """A Mac copies the whole screen slowly, so only this part of it is asked for."""
+        x, y, wd, h = desktop.virtual_screen()
+        l, t, r, b = max(rect[0], x), max(rect[1], y), min(rect[2], x + wd), min(rect[3], y + h)
+        if r - l < 2 or b - t < 2:
+            l, t, r, b = x, y, x + wd, y + h
+        shot = self._mss.grab({"left": l, "top": t, "width": r - l, "height": b - t})
+        return np.asarray(shot)[:, :, 2::-1].copy(), (l, t, r, b)
+
+    def thumb(self, rect: desktop.Rect) -> np.ndarray:
         return self.crop(rect)[0][::3, ::3].astype(np.int16)
 
-    def jpeg(self, rect: win32.Rect, max_edge: int = 1280, quality: int = 80) -> tuple[str, tuple[int, int], win32.Rect]:
+    def jpeg(self, rect: desktop.Rect, max_edge: int = 1280, quality: int = 80) -> tuple[str, tuple[int, int], desktop.Rect]:
         from PIL import Image
         img, actual = self.crop(rect)
         im = Image.fromarray(img)
@@ -349,13 +371,13 @@ class Eyes:
 
     def scene(self, timeout: float = 0.6, hwnd: int = 0) -> Scene:
         """The window in front, or the given one."""
-        hwnd = hwnd or win32.foreground()
-        if hwnd and win32.pid_of(hwnd) in win32.OWN_PIDS:  # ZeroDive's chat window: look at what is behind it
-            hwnd = next((x.hwnd for x in win32.windows()), 0)
+        hwnd = hwnd or desktop.foreground()
+        if hwnd and desktop.pid_of(hwnd) in desktop.OWN_PIDS:  # ZeroDive's chat window: look at what is behind it
+            hwnd = next((x.hwnd for x in desktop.windows()), 0)
         if not hwnd:
             return Scene(None, readable=False, taken=time.perf_counter())
-        win = win32.describe(hwnd)
-        hwnds = [hwnd] + self._popups(win)
+        win = desktop.describe(hwnd)
+        hwnds = [hwnd] + desktop.popups(win)
         got = self.reader.read(hwnds, timeout)
         now = time.perf_counter()
         if got is None:
@@ -372,12 +394,3 @@ class Eyes:
                 c["rect"] = (cl, ct, cr, cb)
             controls.append(Control(id=len(controls) + 1, **c))
         return Scene(win, controls, truncated, ok, now)
-
-    @staticmethod
-    def _popups(win: win32.Window) -> list[int]:
-        """Menus and dropdowns are separate windows that sit above their app."""
-        out = []
-        for hwnd in win32.above(win.hwnd):
-            if win32.pid_of(hwnd) == win.pid or win32.class_name(hwnd) in ("#32768", "Xaml_WindowedPopupClass"):
-                out.append(hwnd)
-        return out[:3]

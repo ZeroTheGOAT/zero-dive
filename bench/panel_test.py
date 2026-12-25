@@ -87,7 +87,7 @@ def main() -> int:
     if pictures:
         app_module.hide_from_capture = lambda _h: None
     user, start, checks = win32.user32, win32.cursor(), []
-    app_module.SETTINGS.write_text('{"place": [420, 420]}')      # not on top of a ZeroDive that the person has open
+    app_module.SETTINGS.write_text('{"place": [420, 420], "speaker": false}')      # not on top of a ZeroDive that the person has open
     app = app_module.App(models.Model("openrouter:deepseek/deepseek-v4.1-flash-1214"), voice=False)
     panel, user_hands = app.panel, Hands(watch_user=False)      # the user, not ZeroDive, uses the card
 
@@ -166,7 +166,7 @@ def main() -> int:
             picture("4-search")
             click("m-0")
             check("a model can be chosen", wait(lambda: app.model.name == "acme/always-thinks" and not panel.trying) and saved()["model"] == "openrouter:acme/always-thinks")
-            check("one that always thinks has no Off", "Off" not in words() and "Medium" in words() and not app.model.vision, words())
+            check("one that always thinks has no Off", not panel.body.find_withtag("level-none") and "Medium" in words() and not app.model.vision, words())
             click("model")
             typing("broken")
             click("m-0")
@@ -223,6 +223,23 @@ def main() -> int:
                   and app.ear.careful.provider == "pc" and {"This PC", "Moonshine Tiny"} <= set(words()), words())
             picture("12-this-pc")
             time.sleep(0.3)
+            check("Heart is the voice", "Heart" in words(), words())
+            click("voice")
+            check("the voices", panel.page == "voices" and {"Heart", "Emma", "Built-in"} <= set(words()), words())
+            picture("13-voices")
+            click("v-bf_emma")     # downloads the voices when they are not here yet
+            check("another voice can be chosen", wait(lambda: app.voice == "bf_emma" and not panel.trying, 150) and json.loads(app_module.SETTINGS.read_text())["voice"] == "bf_emma", words())
+            click("v-system")
+            check("and the built-in one", wait(lambda: app.voice == "system" and app.mouth.voice == "system" and not panel.trying))
+            click("back", panel.head)
+            check("back leads to the settings", panel.page == "main" and "Built-in" in words(), words())
+            click("mic")
+            check("the microphone's time", panel.page == "mic" and {"After 3 minutes", "After 5 minutes", "Never"} <= set(words()), words())
+            picture("14-mic")
+            click("mic-0")
+            check("Never can be chosen, and is remembered", panel.page == "main" and app.mic_minutes == 0 and "Never" in words()
+                  and json.loads(app_module.SETTINGS.read_text())["mic_minutes"] == 0, words())
+            picture("15-main")
             click("subtitles")
             check("the old settings are there", not app.subtitles and "New chat" in words())
             click("chat")
@@ -325,7 +342,7 @@ def main() -> int:
     driver.join(5)
     user.SetCursorPos(*start)
     print(f"TOTAL {sum(checks)}/{len(checks)}")
-    return 0 if len(checks) == 51 and all(checks) else 1
+    return 0 if len(checks) == 58 and all(checks) else 1
 
 
 if __name__ == "__main__":

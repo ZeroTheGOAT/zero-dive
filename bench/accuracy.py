@@ -102,6 +102,32 @@ def wait_for_idle(seconds=15, patience=75):
         time.sleep(0.5)
 
 
+def only(hands, *titles):
+    """The model may see and touch only the programs whose windows start with these titles: never those of the person, nor a ZeroDive that is open.
+    When something else is in front, such as another test, the run ends instead of clicking or typing there."""
+    real, ours = win32.windows, set()
+
+    def windows(*a, **k):
+        found = real(*a, **k)
+        ours.update(x.pid for x in found if x.title.startswith(titles))
+        return [x for x in found if x.pid in ours]
+
+    def safe(name):
+        act = getattr(hands, name)
+
+        def go(*a, **k):
+            windows(minimized=True)
+            spot = a[:2] if name == "click" else None
+            pid = win32.pid_of(win32.root_at(*spot) if spot else win32.foreground())
+            if pid not in ours:
+                raise SystemExit(f"NOT VALID: {win32.title(win32.foreground())!r} is in the way of the test")
+            return act(*a, **k)
+        setattr(hands, name, go)
+    win32.windows = windows
+    for name in ("click", "press", "type", "type_keys", "insert"):
+        safe(name)
+
+
 class Bench:
     def __init__(self):
         wait_for_idle()

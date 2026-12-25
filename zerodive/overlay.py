@@ -1,20 +1,20 @@
 """Draws on top of the screen with a pen: circles, arrows, lines, sketches and words. Clicks go straight through it.
 
-It runs in its own process, so drawing never delays a click. Windows leaves it out of screen captures, so
+It runs in its own process, so drawing never delays a click. It is left out of screen captures, so
 ZeroDive's own checks and screenshots do not see the drawings.
 """
 from __future__ import annotations
 
-import ctypes
 import math
 import multiprocessing as mp
 import os
 import time
 from dataclasses import dataclass, field
 
-from . import ink, win32
+from . import ink
+from .system import desktop
 
-Rect = win32.Rect
+Rect = desktop.Rect
 SHAPES = ("circle", "box", "underline", "highlight", "cross", "tick", "arrow", "line", "path", "text")
 
 
@@ -33,24 +33,7 @@ class Drawing:
 
 def hide_from_capture(hwnd: int) -> None:
     if os.environ.get("ZERODIVE_SHOW_IN_CAPTURE") != "1":  # set only by the tests that photograph the marks
-        win32.user32.SetWindowDisplayAffinity(ctypes.c_void_p(hwnd), 0x11)
-
-
-def click_through(hwnd: int, on: bool) -> None:
-    """While on, the mouse and ZeroDive's own "what is under this point" both ignore the window."""
-    get, put = win32.user32.GetWindowLongPtrW, win32.user32.SetWindowLongPtrW
-    get.argtypes, get.restype = [ctypes.c_void_p, ctypes.c_int], ctypes.c_ssize_t
-    put.argtypes, put.restype = [ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t], ctypes.c_ssize_t
-    style = get(hwnd, -20) | 0x00080000                        # layered
-    put(hwnd, -20, (style | 0x20) if on else (style & ~0x20))  # transparent to the mouse
-    win32.user32.SetLayeredWindowAttributes(ctypes.c_void_p(hwnd), 0, 255, 2)  # a layered window shows nothing until this is set
-
-
-def never_active(hwnd: int, on: bool) -> None:
-    """While on, the window can be clicked without taking the keyboard from the program in front."""
-    get, put = win32.user32.GetWindowLongPtrW, win32.user32.SetWindowLongPtrW
-    style = get(hwnd, -20)
-    put(hwnd, -20, (style | 0x08000000) if on else (style & ~0x08000000))
+        desktop.hide_from_capture(hwnd)
 
 
 def _overlap(a: Rect, b: Rect) -> int:
@@ -93,8 +76,8 @@ class _Painter:
     TRAIL, WISP = 0.16, 82               # the wisp behind the pointer: seconds until it is gone, and its length
 
     def __init__(self):
-        self.canvas = ink.Canvas(*win32.virtual_screen())
-        self.unit = win32.user32.GetDpiForSystem() / 96
+        self.canvas = ink.Canvas(*desktop.virtual_screen())
+        self.unit = desktop.scale()
         self.items: list[Drawing] = []
         self.born: dict[int, float] = {}
         self.ripple: tuple | None = None
@@ -111,7 +94,7 @@ class _Painter:
         if d.shape == "text":
             size, words = round(30 * u * d.size), d.text
             x, y = d.points[0]
-            screen = win32.monitor_rect(int(x), int(y))
+            screen = desktop.monitor_rect(int(x), int(y))
             wide, high = self.canvas.measure(words, size, min(900 * u, screen[2] - screen[0] - 40))
             x, y = min(max(x - wide / 2, screen[0] + 8), screen[2] - wide - 8), min(max(y - high / 2, screen[1] + 8), screen[3] - high - 8)
             plate = (round(x), round(y), round(x + wide), round(y + high))
@@ -122,7 +105,7 @@ class _Painter:
             if lines and d.rect:
                 box = _bounds([q for stroke in lines for q in stroke])
             around = tuple(round(v) for v in box)
-            screen = win32.monitor_rect((around[0] + around[2]) // 2, (around[1] + around[3]) // 2)
+            screen = desktop.monitor_rect((around[0] + around[2]) // 2, (around[1] + around[3]) // 2)
             pointed = d.point and d.shape not in ("arrow", "line", "path")
             plate = place_label(around, (wide + 2 * m, high + round(1.2 * m)), screen, taken, round((46 if pointed else 12) * u))
             if pointed:
@@ -262,7 +245,7 @@ class Overlay:
         self._proc = ctx.Process(target=_overlay, args=(child,), daemon=True)
         self._proc.start()
         child.close()
-        win32.OWN_PIDS.add(self._proc.pid)
+        desktop.OWN_PIDS.add(self._proc.pid)
         self.hwnd = 0
         self._last: list = []
 

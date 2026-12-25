@@ -1,0 +1,54 @@
+name: Mac
+
+on:
+  push:
+    branches: [main, mac]
+    paths-ignore: ["**.md", "docs/**"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mac-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-14, macos-15, macos-15-intel, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the way a user does
+        run: ZERODIVE_NO_START=1 bash mac/install.sh
+      - name: Installing again changes nothing
+        run: |
+          before=$(codesign -dvvv /Applications/ZeroDive.app 2>&1 | grep CDHash=)
+          ZERODIVE_NO_START=1 bash mac/install.sh
+          test "$before" = "$(codesign -dvvv /Applications/ZeroDive.app 2>&1 | grep CDHash=)"
+          codesign --verify --strict /Applications/ZeroDive.app
+      - name: Unit tests
+        run: .venv/bin/python -m pytest -q tests
+      - name: Check the installation
+        run: .venv/bin/python -m zerodive doctor
+      - name: Real windows, mouse and keyboard
+        if: always()
+        run: .venv/bin/python -u bench/mac_test.py control --shots shots
+      - name: The bar
+        if: always()
+        run: .venv/bin/python -u bench/mac_test.py bar --shots shots
+      - name: The app from the Applications folder
+        if: always()
+        run: .venv/bin/python -u bench/mac_test.py app --shots shots
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots-${{ matrix.os }}
+          path: |
+            shots
+            logs/app.log

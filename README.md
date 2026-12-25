@@ -1,11 +1,12 @@
 <h1 align="center"><img src="launcher/logo.png" width="460" alt="ZeroDive"></h1>
 
-<p align="center"><b>Talk to your Windows PC. It does the task, or shows you where to click.</b></p>
+<p align="center"><b>Talk to your Windows PC or Mac. It does the task, or shows you where to click.</b></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-0078D4" alt="Windows">
+  <img src="https://img.shields.io/badge/macOS-new-000000?logo=apple&logoColor=white" alt="macOS, new">
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13">
-  <img src="https://img.shields.io/badge/unit_tests-258%2F258-2ea44f" alt="258 of 258 unit tests pass">
+  <img src="https://img.shields.io/badge/unit_tests-381%2F381-2ea44f" alt="381 of 381 unit tests pass">
   <img src="https://img.shields.io/badge/OpenDive_tasks-56%2F56-2ea44f" alt="56 of 56 OpenDive tasks in the latest run">
 </p>
 
@@ -15,7 +16,7 @@
 
 <p align="center"><img src="docs/screenshots/guide.png" width="860" alt="Asked how to download the code of a GitHub project, ZeroDive circles the green Code button and says to choose Download ZIP."></p>
 
-ZeroDive is an open-source alternative to [OpenAI Skydive](https://openai.com/blog/meet-skydive) for Windows. A small bar listens, clicks and types with your real mouse and keyboard, checks every step, and draws on the screen to point things out. It runs on the AI model you choose, including cheap, fast ones.
+ZeroDive is an open-source alternative to [OpenAI Skydive](https://openai.com/blog/meet-skydive) for Windows and macOS. A small bar listens, clicks and types with your real mouse and keyboard, checks every step, and draws on the screen to point things out. It runs on the AI model you choose, including cheap, fast ones.
 
 **We believe it is the closest thing to a real Skydive built as open source so far.** You talk, it acts in the apps you already have open, you can interrupt or correct it at any moment, and it does not say "done" without checking. That is our opinion, not a ranking: we have not run every project side by side. The [test results](#test-results) are there so you can judge.
 
@@ -27,7 +28,7 @@ ZeroDive is an open-source alternative to [OpenAI Skydive](https://openai.com/bl
 
 <p align="center"><img src="docs/screenshots/settings.png" width="330" alt="The settings card, with provider, model, thinking effort and transcription."><br><sub>Right-click the bar to change the model, the thinking effort or the transcription</sub></p>
 
-<p align="center"><a href="docs/demo.mp4"><img src="docs/demo.gif" width="860" alt="ZeroDive works by voice in Calculator, Wikipedia, a calendar, a web search and Gmail, where it asks before it sends a mail."></a><br><b><a href="docs/demo.mp4">▶ Watch with sound</a></b> (39 seconds)<br><sub>Real app, real programs. Both voices are generated: your ZeroDive speaks with the voice built into Windows. The picture is sped up to 2x in places, and the mail account is covered.</sub></p>
+<p align="center"><a href="docs/demo.mp4"><img src="docs/demo.gif" width="860" alt="ZeroDive works by voice in Calculator, Wikipedia, a calendar, a web search and Gmail, where it asks before it sends a mail."></a><br><b><a href="docs/demo.mp4">▶ Watch with sound</a></b> (39 seconds)<br><sub>Real app, real programs. Both voices are generated: your ZeroDive speaks with a natural voice you can choose, not heard in this older video. The picture is sped up to 2x in places, and the mail account is covered.</sub></p>
 
 The screenshots show the real app working in real programs, with DeepSeek V4.1 Flash 1214 as the model.
 
@@ -39,9 +40,20 @@ The screenshots show the real app working in real programs, with DeepSeek V4.1 F
 - **Ignores what is not for it.** Talk to someone else or play a video, and the AI leaves it alone and goes on with its task.
 - **Gives way to you.** Touch the mouse and it lets go, then carries on when you stop.
 - **Remembers the goal.** "Faster" or "not there, further north" continues the same task.
+- **Works with a screen reader, if you switch that on.** `Ctrl+Alt+Shift+G` turns on spoken settings and answers, all from the keyboard. New, and [feedback is welcome](docs/guide.md).
 - **Works with your model.** DeepSeek, OpenRouter, OpenAI, Anthropic, Google Gemini, Moonshot, Fireworks, Groq, Ollama, LM Studio, or any other OpenAI-compatible address.
 
 ## Quick start
+
+### On a Mac
+
+Paste this into Terminal, then follow [the short Mac guide](docs/mac.md):
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ZeroTheGOAT/zero-dive/main/mac/install.sh | bash
+```
+
+### On Windows
 
 You need Windows, [Python 3.13](https://www.python.org/downloads/) and an API key from one provider, or a local model.
 
@@ -78,11 +90,11 @@ copy .env.example .env
 
 ## Test results
 
-Measured on one Windows PC on 24 December 2026; the unit tests ran again on 25 December. ZeroDive passes nearly all of its tests, and the misses are shown too.
+Measured on one Windows PC on 24 December 2026; the unit tests ran again on 26 December. ZeroDive passes nearly all of its tests, and the misses are shown too.
 
 | Test | Result |
 |---|---|
-| Unit tests | 258/258 |
+| Unit tests | 381/381 |
 | [OpenDive](https://github.com/elreco/opendive)'s 56 published desktop tasks, real model | 55/56, then 56/56; median 4.8 s |
 | [Opensky](https://github.com/saadkamal/opensky/blob/main/docs/desktop-benchmarks.md)'s 23 everyday tasks, real model | 17/22, then after fixes 20/23 and 19/23 |
 | Clicking 100 web buttons by name | 100/100 |
@@ -96,7 +108,7 @@ The OpenDive and Opensky tasks were also used to find and fix mistakes in ZeroDi
 
 ## How it works
 
-Skydive streams video so the model notices changes. ZeroDive lets the PC notice them instead:
+Skydive streams video so the model notices changes. ZeroDive lets the PC notice them instead, and sends a picture when something came up or an app does not tell what it shows:
 
 1. Windows tells ZeroDive the name and exact position of each button and field. That goes to the model as text; a screenshot is added only when the list is poor, something failed, or the model asks.
 2. The model writes the whole plan in one reply, using names, even for buttons that are not on screen yet.

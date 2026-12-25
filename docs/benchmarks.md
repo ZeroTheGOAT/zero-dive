@@ -16,7 +16,8 @@ No real AI model was used for this first table. Clicks and typing are scored by 
 | Drawings in the right place, following a moved window (`marks_test.py`) | 19/19 | |
 | Someone takes the mouse in the middle of a click, clicks elsewhere, or does so while it types (`accuracy.py jiggle`) | 14/14 | goes on after 2 to 4 s |
 | The bar under a real mouse: speaker, typing, dragging, X, subtitles, permission (`bar_test.py`), also during a task | 35/35 | |
-| The settings card under a real mouse: provider, key, model search, thinking effort, errors, opening it during a task or a question (also choosing the transcriber, `panel_test.py`, stand-in providers) | 51/51 | |
+| The settings card under a real mouse: provider, key, model search, thinking effort, errors, opening it during a task or a question (also choosing the transcriber and the voice, `panel_test.py`, stand-in providers) | 56/56 | |
+| The natural voices say numbers, prices, times and names so that a small speech model understands them (`speak_test.py`, 26 December) | 7 of 8 voices; it often misheard "ZeroDive" from Puck | Heart starts after 0.4 s |
 | Spoken commands heard exactly (synthetic US voices, `voice_test.py`) | 17/18 | 0.84 s after you stop talking |
 | The same with no key, by the small model on this PC (`voice_test.py --pc`, 25 December) | 15/18 | 0.81 s after you stop talking |
 | Closing, minimizing and maximizing windows and closing browser tabs with real clicks, and putting the mouse where it was told (`windows_test.py`) | 23/23 | |
@@ -52,6 +53,7 @@ Run them again (they take over the mouse for about a minute, after the PC has be
 .venv\Scripts\python bench\marks_test.py
 .venv\Scripts\python bench\bar_test.py
 .venv\Scripts\python bench\panel_test.py
+.venv\Scripts\python bench\speak_test.py
 .venv\Scripts\python bench\draw_real.py
 .venv\Scripts\python bench\voice_test.py
 .venv\Scripts\python bench\voice_control.py

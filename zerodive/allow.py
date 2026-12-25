@@ -12,7 +12,7 @@ ALWAYS = "allow for this task"           # what the third button on the card ans
 KINDS = {
     "reset": r"reset(?:ting|s)?|restart(?:ing|s)?",
     "send": r"send(?:ing|s)?",
-    "delete": r"delet(?:e|es|ing)|remov(?:e|es|ing)|eras(?:e|es|ing)|discard(?:ing|s)?|don.?t save|empty(?:ing)? (?:the )?recycle bin",
+    "delete": r"delet(?:e|es|ing)|remov(?:e|es|ing)|eras(?:e|es|ing)|discard(?:ing|s)?|don.?t save|empty(?:ing)? (?:the )?(?:recycle bin|bin|trash)|move to (?:the )?(?:bin|trash)",
     "post": r"submit(?:ting|s)?|publish(?:ing)?|post(?:ing|s)?|tweet(?:ing|s)?|shar(?:e|es|ing)",
     "pay": r"pay(?:ing|s)?|buy(?:ing|s)?|purchas(?:e|es|ing)|check ?out|(?:place|placing) (?:the |an |my )?order|order(?:ing)?(?: it)? now|transfer(?:ring|s)?",
     "cart": r"add(?:ing)? (?:\w+ ){0,3}to (?:the |my )?(?:cart|bag|basket)",
@@ -31,7 +31,7 @@ KINDS = {
 EVERY_TIME = {"pay", "format", "wipe", "other"}     # money, and what cannot be undone: always one question for each
 WHOLE_CHAT = {"reset"}                               # harmless; anything else lasts for the task it was given for
 _WIPE = re.compile(r"password|passcode|\bpin\b|account|\bpc\b|computer|device|phone|factory|network|windows|settings|\bdata\b|everything|browser", re.I)
-_SHELL = {"explorer.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "systemsettings.exe", "shellhost.exe"}
+_SHELL = {"explorer.exe", "startmenuexperiencehost.exe", "shellexperiencehost.exe", "systemsettings.exe", "shellhost.exe", "finder", "system settings"}
 
 
 def kinds(label: str, exe: str = "") -> set[str]:

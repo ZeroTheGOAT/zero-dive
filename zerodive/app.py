@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import contextlib
-import ctypes
-import ctypes.wintypes as w
 import json
 import math
 import multiprocessing
@@ -16,28 +14,31 @@ import tkinter as tk
 
 from PIL import Image, ImageDraw, ImageTk
 
-from . import ink, models, win32
-from .agent import NEW_CHAT_ASKED, NEW_WORDS, NO_REQUEST, NOT_MEANT, Agent, simple_command, wants_answer
+from . import ink, models
+from .agent import NEW_CHAT_ASKED, NEW_WORDS, NO_REQUEST, NOT_MEANT, STOPPED, Agent, wants_answer
 from .allow import ALWAYS
 from .eyes import Eyes
 from .hands import Hands
+from .look import CLOSE, MIC, SHIELD, SOUND, SOUND_OFF, font, on_canvas, on_label
+from . import natural
 from .models import CHOICE, EARS, ROOT, TITLES, Model, ModelError, calibrate
-from .overlay import Overlay, click_through, hide_from_capture, never_active
+from .overlay import Overlay, hide_from_capture
 from .panel import Panel
-from .voice import STOP_WORDS, permission, plain
+from .system import MAC, PC, SYSTEM, desktop
+from .voice import means_stop, permission, plain
 
 BG, CARD, INK, DIM, HOT, BLUE = "#585858", "#6a6a6a", "#ffffff", "#d2d2d2", "#ffb27a", "#92c7f9"
-ICONS = "Segoe Fluent Icons"
-MIC, SOUND, SOUND_OFF, CLOSE, SHIELD = "\ue720", "\ue767", "\ue74f", "\ue8bb", "\uea18"
 SETTINGS = ROOT / "window.json"          # the speaker button, subtitles, the chosen model, and where the bar was left
 NEW_CHAT = {"new chat", "start a new chat", "clear the chat", "clear chat"}
-HOTKEY = "Ctrl+Alt+G"
+HOTKEY = "Control+Option+G" if MAC else "Ctrl+Alt+G"
+TYPE_KEY = "Control+Option+Shift+G" if MAC else "Ctrl+Alt+Shift+G"      # the typing bar, from anywhere
+MENU_KEY = "Command+comma" if MAC else "Shift+F10"                       # the settings, from the typing bar
 QUIT, FORGET = ("", "quit"), ("", "new chat")
-_only = None                     # held while ZeroDive is open, see already_open()
-MIC_TIMEOUT = 180                # seconds without speech before the microphone turns itself off
 
 
 class App:
+    MIC_MINUTES = (3, 5, 10, 30, 0)     # quiet minutes before the microphone turns itself off; 0 is never
+
     def __init__(self, model: Model | None, problem: str = "", voice: bool = True, listen: bool = True):
         self.model, self.want_voice, self.want_listen = model, voice, listen
         self.ui: queue.Queue = queue.Queue()       # work for the window's own thread
@@ -57,6 +58,10 @@ class App:
             self.settings = {}
         self.speaker = bool(self.settings.get("speaker", True))
         self.subtitles = bool(self.settings.get("subtitles", True))     # answers to questions; commands never get any
+        self.voice = self.settings.get("voice") or natural.DEFAULT      # who speaks the answers
+        self.mic_minutes = self.settings.get("mic_minutes")
+        if self.mic_minutes not in self.MIC_MINUTES:
+            self.mic_minutes = self.MIC_MINUTES[0]
         self.said: list[tuple[str, str]] = []      # the chat as shown: (kind, text)
         self.opened = False                        # the whole chat is shown, not just the last answer
         self.show_until = 0.0                      # when the card under the bar folds away
@@ -68,33 +73,41 @@ class App:
         self.paused = False                        # the user has the mouse, so ZeroDive waits
         self.missed = False                        # an answer that the open settings cover
         self.away = False                          # the bar moved aside for a drawing
+        self.gave_back = 0.0                       # when the keyboard last went back to the user's window
+        self.typing = 0.0                          # when the keyboard was called to the bar with TYPE_KEY; 0 when it was not
+        self.unsaid: list[str] = []                # for the ears of the user, once there is a voice
+        self.aloud: list[str] = []                 # for the screen reader, in a moment
+        self.greeted = False
+        self.screen_reader = bool(self.settings.get("screen_reader", False))       # tells everything in words, and works without a mouse
+        self.reading = 0                           # which line of the chat was read last
         self._build()
         if problem:
             self._add("zerodive", problem)
+            self._announce(problem.replace("Right-click this bar", f"Press {TYPE_KEY}, then {MENU_KEY}"))
         threading.Thread(target=self._work, daemon=True).start()
         if voice:
             threading.Thread(target=self._load_voice, daemon=True).start()
         threading.Thread(target=self._hotkey, daemon=True).start()
         self._poll()
         self._watch_front()
+        if MAC:
+            self._permissions(True)
 
     # --- window ---------------------------------------------------------------------------
     def _build(self) -> None:
         r = self.root = tk.Tk()
         r.title("ZeroDive")
-        try:
-            r.iconbitmap(default=str(ROOT / "zerodive" / "zerodive.ico"))
-        except tk.TclError:
-            pass
+        if not MAC:
+            with contextlib.suppress(tk.TclError):
+                r.iconbitmap(default=str(ROOT / "zerodive" / "zerodive.ico"))
         r.withdraw()
         r.overrideredirect(True)
-        u = self.unit = r.winfo_fpixels("1i") / 96
+        u = self.unit = 1.0 if MAC else r.winfo_fpixels("1i") / 96
         px = lambda n: round(n * u)
         self.wide, self.high, self.card_wide, self.card_high = px(300), px(36), px(330), 0
         # The round shapes and their shadow are painted in a window of their own; the parts you use lie on top of it.
         self.margin = px(22)
         self.back = ink.Canvas(0, 0, self.card_wide + 2 * self.margin, self.high + px(8 + 560) + 2 * self.margin)
-        font = ("Segoe UI", -px(15))
         r.configure(bg=BG)
         r.attributes("-topmost", True)
         self.button_sound = self._icon(r, SOUND, self.toggle_speaker)
@@ -104,16 +117,23 @@ class App:
         self._hints(self.button_mic, self.toggle_mic)
         box = self.entry_box = tk.Frame(r, bg=BG)
         box.pack(side="left", fill="both", expand=True, padx=(px(11), 0))
-        self.entry = tk.Entry(box, bg=BG, fg=INK, insertbackground=INK, relief="flat", font=font, bd=0, highlightthickness=0)
+        self.entry = tk.Entry(box, bg=BG, fg=INK, insertbackground=INK, relief="flat", font=font(px(15)), bd=0, highlightthickness=0)
         self.entry.pack(fill="both", expand=True)
-        self.status = tk.Label(box, bg=BG, fg=DIM, font=font, anchor="w", cursor="xterm", padx=0, bd=0)   # over the empty typing bar
+        self.status = tk.Label(box, bg=BG, fg=DIM, font=font(px(15)), anchor="w", cursor="xterm", padx=0, bd=0)   # over the empty typing bar
         self.entry.bind("<Return>", self._typed)
-        self.entry.bind("<Escape>", lambda _e: self.entry.delete(0, "end"))
-        self.entry.bind("<KeyRelease>", lambda _e: self._show_status())
+        self.entry.bind("<Escape>", self._escaped)
+        self.entry.bind("<KeyRelease>", self._key_up)
+        self.entry.bind("<Up>", lambda _e: self._read_chat(-1))
+        self.entry.bind("<Down>", lambda _e: self._read_chat(1))
+        for key in ("<Command-comma>",) if MAC else ("<Shift-F10>", "<App>"):
+            self.entry.bind(key, lambda _e: self.screen_reader and (self.panel.open(keys=True) or "break"))
 
         self.card = tk.Toplevel(r, bg=BG)          # the last answer, or the whole chat
         self.closer = tk.Toplevel(r, bg=BG)
-        x = tk.Label(self.closer, text=CLOSE, bg=BG, fg=INK, font=(ICONS, -px(9)), cursor="hand2", bd=0, padx=0, pady=0)
+        self.card.title("ZeroDive card")           # a Mac finds the windows by these names
+        self.closer.title("ZeroDive close")
+        x = tk.Label(self.closer, bg=BG, cursor="hand2", bd=0, padx=0, pady=0)
+        on_label(x, CLOSE, px(9), INK)
         x.pack(fill="both", expand=True)
         x.hint = "Close ZeroDive"
         self._hints(x, self.quit)
@@ -125,12 +145,12 @@ class App:
         self.permit = tk.Canvas(self.card, bg=BG, highlightthickness=0, bd=0)       # Allow / Don't allow
         self.permit_high, self.permit_until, self.permit_heard = 0, 0.0, ""
         self.permit_question = ""
-        self.text = tk.Text(self.card, bg=BG, fg=INK, relief="flat", font=("Segoe UI", -px(14)), wrap="word", state="disabled",
+        self.text = tk.Text(self.card, bg=BG, fg=INK, relief="flat", font=font(px(14)), wrap="word", state="disabled",
                             highlightthickness=0, bd=0, padx=px(8), pady=px(3), spacing3=px(4), cursor="hand2", height=1, takefocus=0)
         self.text.pack(side="top", fill="both", expand=True)
         self.text.tag_configure("you", foreground="#bdbdbd")
         self.text.tag_configure("zerodive", foreground=INK)
-        self.text.tag_configure("step", foreground="#bdbdbd", font=("Segoe UI", -px(12)), spacing3=0)
+        self.text.tag_configure("step", foreground="#bdbdbd", font=font(px(12)), spacing3=0)
         self.text.tag_configure("bad", foreground="#ffb4b4")
         self.text.bind("<ButtonRelease-1>", lambda _e: self.toggle_chat())
         self.panel = Panel(self)                   # what a right-click opens
@@ -138,8 +158,13 @@ class App:
             part.bind("<Button-1>", self._grab)
             part.bind("<B1-Motion>", self._drag)
             part.bind("<ButtonRelease-1>", self._dropped)
-        r.bind("<Button-3>", self._menu)           # anywhere on the bar, also between its buttons
-        self.card.bind("<Button-3>", lambda _e: self.panel.shown or self._menu())
+        # Anywhere on the bar, also between its buttons. The right button of a Mac is number 2 or 3, and Control with a click does the same.
+        for press in ("<Button-2>", "<Button-3>", "<Control-Button-1>") if MAC else ("<Button-3>",):
+            r.bind(press, self._menu)
+            self.card.bind(press, lambda _e: self.panel.shown or self._menu())
+            if press == "<Control-Button-1>":      # these have a click of their own, which comes first
+                for part in (self.entry, self.status):
+                    part.bind(press, lambda _e: self._menu() or "break")
 
         r.protocol("WM_DELETE_WINDOW", self.quit)
         # Shown once out of sight, so that it knows its width before the first text has to be measured.
@@ -147,13 +172,18 @@ class App:
         self.card.deiconify()
         self.card.update()
         self.card.withdraw()
+        if MAC:                                    # it numbers a window only when it is shown
+            for part in (r, self.closer):
+                part.geometry("60x30+-9000+-9000")
+                part.deiconify()
+                part.update()
+            self.closer.withdraw()
         r.update_idletasks()
-        handle = lambda win: win32.user32.GetAncestor(win.winfo_id(), 2) or win.winfo_id()
-        self.hwnd, self.parts = handle(r), [handle(r), handle(self.card), handle(self.closer)]
+        self.parts = [desktop.handle(part) for part in (r, self.card, self.closer)]
+        self.hwnd = self.parts[0]
         for part in self.parts:
-            click_through(part, False)
-        get, put = win32.user32.GetWindowLongPtrW, win32.user32.SetWindowLongPtrW
-        put(self.hwnd, -20, get(self.hwnd, -20) & ~0x80 | 0x40000)      # a button on the taskbar, although it has no title bar
+            desktop.click_through(part, False)
+        desktop.on_taskbar(self.hwnd)
         place = self.settings.get("place")
         self._go_home(tuple(place) if isinstance(place, list) and len(place) == 2 else None)
         self.back.visible(True)
@@ -167,12 +197,11 @@ class App:
 
     def _stack(self) -> None:
         """The painted shapes below, the parts you use on top of them."""
-        for part in (self.back.hwnd, *self.parts):
-            self.back.user.SetWindowPos(part, -1, 0, 0, 0, 0, 0x13)
+        desktop.stack([self.back.hwnd, *self.parts])
 
     def _hover(self) -> None:
         """The close button is there only while the mouse is on the bar."""
-        x, y = win32.cursor()
+        x, y = desktop.cursor()
         near = round(12 * self.unit) if self.over else 0
         over = self.x - near <= x < self.x + self.wide + near and self.y - near <= y < self.y + self.high + near
         if over:
@@ -197,7 +226,8 @@ class App:
         b.bind("<ButtonRelease-1>", lambda _e: action())
 
     def _icon(self, parent, icon: str, action) -> tk.Label:
-        b = tk.Label(parent, text=icon, bg=BG, fg=DIM, font=(ICONS, -round(16 * self.unit)), cursor="hand2", bd=0, padx=round(4 * self.unit))
+        b = tk.Label(parent, bg=BG, cursor="hand2", bd=0, padx=round(4 * self.unit))
+        on_label(b, icon, round(16 * self.unit), DIM)
         b.hint = ""
         self._hints(b, action)
         b.pack(side="right", fill="y")
@@ -206,9 +236,9 @@ class App:
     # --- where the bar is -------------------------------------------------------------------
     def _go_home(self, place: tuple[int, int] | None = None) -> None:
         """The top centre of the screen, or where the user dragged it."""
-        l, t, r, _ = win32.monitor_rect(*win32.cursor())
+        l, t, r, _ = desktop.monitor_rect(*desktop.cursor())
         place = place or ((l + r - self.wide) // 2, t + round(14 * self.unit))
-        l, t, r, b = win32.monitor_rect(place[0] + self.wide // 2, place[1] + self.high // 2)
+        l, t, r, b = desktop.monitor_rect(place[0] + self.wide // 2, place[1] + self.high // 2)
         edge = round(8 * self.unit)
         self.x, self.y = min(max(place[0], l + edge), r - self.wide - edge), min(max(place[1], t + edge), b - self.high - edge)
         self.home, self.away = (self.x, self.y), False
@@ -243,7 +273,7 @@ class App:
         hole = (x + w - px(6), y + px(3))                     # the middle of the round close button
         self.closer.geometry(f"{px(11)}x{px(11)}+{hole[0] - px(5.5)}+{hole[1] - px(5.5)}")
         left, top = x + (w - self.card_wide) // 2, y + h + px(8)
-        screen = win32.monitor_rect(x + w // 2, y + h // 2)
+        screen = desktop.monitor_rect(x + w // 2, y + h // 2)
         if self.card_high and top + self.card_high > screen[3] and y - px(8) - self.card_high >= screen[1]:
             top = y - px(8) - self.card_high                  # the bar is low on the screen, so the card goes above it
         self.card_top = top
@@ -284,9 +314,9 @@ class App:
 
     def _give_back(self) -> None:
         """The settings close during a task: the keyboard goes back to the program it works in."""
-        front = win32.foreground()
-        if self.busy and not self.waiting and win32.pid_of(front) in win32.OWN_PIDS and win32.user32.IsWindow(self.behind):
-            win32.activate(self.behind)
+        front = desktop.foreground()
+        if self.busy and not self.waiting and desktop.pid_of(front) in desktop.OWN_PIDS and desktop.exists(self.behind):
+            desktop.activate(self.behind)
 
     def _settings_closed(self) -> None:
         if self.missed:                            # an answer came while the settings covered it
@@ -298,6 +328,137 @@ class App:
     def move_home(self) -> None:
         self._go_home()
         self._save(place=None)
+
+    # --- for people who do not see the bar ----------------------------------------------------
+    def _announce(self, text: str, whole: bool = True) -> None:
+        """Something that is only shown otherwise. The screen reader reads it while the keyboard is in our own window; elsewhere
+        it may not listen to us, so ZeroDive says it itself. Does nothing while screen reader support is off. On the window's thread."""
+        if not text or not self.screen_reader:
+            return
+        if not (self.typing or self.panel.shown):
+            if self.mouth and self.speaker:
+                self.mouth.more = f"For the rest, press {TYPE_KEY}, then the up arrow."
+                return self.mouth.say(text, whole)
+            if self.want_voice and not self.mouth:
+                return self.unsaid.append(text)
+        if not self.aloud:
+            self.root.after(60, self._read_out)    # what belongs together is read together
+        self.aloud.append(text)
+
+    def _read_out(self) -> None:
+        words, self.aloud = " ".join(x if x[-1:] in ".!?\u2026" else x + "." for x in self.aloud), []
+        try:
+            desktop.announce(self.hwnd, words)
+        except Exception as e:  # noqa: BLE001 - never at the cost of the window
+            print("the screen reader could not be told:", type(e).__name__, e)
+
+    def _speak(self, words: str, whole: bool = False) -> None:
+        """An answer or a question. Without ZeroDive's own voice, the screen reader reads it."""
+        if self.screen_reader:
+            self._announce(words, whole)
+        elif self.mouth:
+            self.mouth.say(words)
+
+    def toggle_screen_reader(self) -> None:
+        self.screen_reader = not self.screen_reader
+        self._save(screen_reader=self.screen_reader)
+        if self.agent:
+            self.agent.screen_reader = self.screen_reader
+        if not self.screen_reader:
+            self.typing, self.aloud, self.unsaid = 0.0, [], []
+            self._reachable()
+            if self.mouth:
+                self.mouth.more = self.mouth.MORE
+                self.mouth.say("Screen reader support is off.")
+            return
+        self.greeted = True
+        if self.ear and self.ear.on:               # it would hear the screen reader and take that for requests
+            self.ear.close()
+            self._show_status()
+        self._announce(f"Screen reader support is on. The microphone is off, {HOTKEY} turns it on. "
+                       f"{TYPE_KEY} lets you type, and has the settings.")
+
+    def _greet(self) -> None:
+        """Once, when the voice is there."""
+        if self.screen_reader and (self.unsaid or not self.greeted):
+            waiting, self.unsaid = self.unsaid, []
+            on = bool(self.ear and self.ear.on)
+            if not self.greeted:
+                waiting.append(f"ZeroDive is ready. The microphone is {'on' if on else 'off'}. {HOTKEY} turns it {'off' if on else 'on'}. "
+                               f"{TYPE_KEY} lets you type instead, and has the settings.")
+            self.greeted = True
+            self._announce(" ".join(waiting))
+
+    def _call_keyboard(self) -> None:
+        """TYPE_KEY: the keyboard goes to the bar, from any program. A running task waits meanwhile."""
+        if self.closing or self.panel.shown:
+            return
+        if not self.screen_reader:                 # the way to it for somebody who cannot find the settings
+            return self.toggle_screen_reader()
+        self.typing = time.perf_counter()
+        self.reading = len(self.said)
+        self._reachable()
+        self._type_here()
+        if self.waiting:
+            self._announce(self.question)
+        else:
+            self._announce(("The task waits. " if self.busy else "") + "Type what you want and press Enter. "
+                           f"The up arrow reads the chat, {MENU_KEY} opens the settings, Escape goes back.")
+
+    def _return_keyboard(self) -> None:
+        """Back to the program the user was in."""
+        if self.typing:
+            self.typing = 0.0
+            self._reachable()
+            front = desktop.foreground()
+            if not front or desktop.pid_of(front) in desktop.OWN_PIDS:
+                behind = self.behind if desktop.exists(self.behind) else next((x.hwnd for x in desktop.windows()), 0)
+                if behind:
+                    desktop.activate(behind)
+
+    def _escaped(self, _event=None) -> None:
+        if self.typing and self.busy and self.agent:
+            self.agent.hands.ignore_esc()          # it is for the bar; the next one stops the task
+        if self.entry.get():
+            self.entry.delete(0, "end")
+            self._announce("Cleared.")
+        else:
+            self._return_keyboard()
+
+    def _key_up(self, event) -> None:
+        self._show_status()
+        if event.keysym in ("Left", "Right", "Home", "End"):       # a screen reader cannot look into the typing bar
+            at, text = self.entry.index("insert"), self.entry.get()
+            self._announce({" ": "space"}.get(text[at], text[at]) if at < len(text) else "end")
+
+    def _read_chat(self, step: int) -> str | None:
+        """The arrow keys go through what was said, one line at a time."""
+        if not self.screen_reader:
+            return None
+        self.reading = max(0, min(len(self.said) - 1, self.reading + step))
+        if self.said:
+            kind, text = self.said[self.reading]
+            self._announce(("You: " if kind == "you" else "") + text)
+        else:
+            self._announce("The chat is empty.")
+        return "break"
+
+    def _permissions(self, first: bool = False, before: tuple = ()) -> None:
+        """A Mac lets ZeroDive see and click only once the user has allowed it. Say what is missing until nothing is."""
+        if self.closing:
+            return
+        missing = tuple(desktop.missing_permissions(ask=first))
+        if missing != before:
+            if missing:
+                name = "ZeroDive" if os.environ.get("ZERODIVE_APP") else "the app you started me from"
+                self._add("bad", f"I need your permission first. In System Settings, Privacy & Security, open {missing[0]} and switch on {name}."
+                          + (" If your Mac offers Quit & Reopen, choose it." if missing[0] == "Screen Recording" else ""))
+                desktop.open_permission(missing[0])
+            elif before:
+                self._add("zerodive", "Thank you, I am ready.")
+        if missing:
+            self.show_until = time.perf_counter() + 5
+            self.root.after(1500, lambda: self._permissions(False, missing))
 
     # --- another model ----------------------------------------------------------------------
     def try_model(self, spec: str, effort: str, known: dict, done) -> None:
@@ -318,7 +479,7 @@ class App:
                         self.ui.put(lambda: self.panel.progress(f"It answered. Checking how {new.title} points at things\u2026"))
                         good, _ = calibrate(new)
                         if not good and new.vision:
-                            words, bad = "It works, but it points badly at things in pictures. Buttons that Windows can name are fine.", True
+                            words, bad = f"It works, but it points badly at things in pictures. Buttons that {SYSTEM} can name are fine.", True
                     if refused:                # it thinks as much as it likes, and there is nothing to choose
                         known["levels"], new.levels, new.effort = [], [], ""
                     keep = new
@@ -353,6 +514,28 @@ class App:
     def hearing(self) -> str:
         """Who writes down speech, as provider:model."""
         return models.ears()
+
+    def try_voice(self, voice: str, progress, done) -> None:
+        """Speak with this voice from now on, and let the user hear it. One that does not work changes nothing."""
+        def work():
+            from .voice import Mouth
+            title, _ = natural.VOICES.get(voice, ("The built-in voice", ""))
+            mouth = self.mouth or Mouth(None, self.voice)
+            problem = "" if voice == natural.BUILT_IN else mouth.natural.prepare(lambda words: self.ui.put(lambda: progress(words)))
+
+            def show():
+                if problem:
+                    return done(f"{title} did not work: {problem.rstrip('.')}. Nothing was changed.", True)
+                if not self.mouth:
+                    self.mouth = mouth
+                    mouth.enabled = self.speaker
+                self.voice = mouth.voice = voice
+                self._save(voice=voice)
+                mouth.hush()
+                mouth.say(f"Hi, I'm {title}. This is how I sound." if voice != natural.BUILT_IN else "This is how I sound.")
+                done("" if self.speaker else "Chosen. The speaker is off, so you do not hear it.", False)
+            self.ui.put(show)
+        threading.Thread(target=work, daemon=True).start()
 
     def try_ears(self, spec: str, title: str, done) -> None:
         """Let it hear one second of nothing. Only one that answers replaces the one in use."""
@@ -413,17 +596,17 @@ class App:
 
         left, right, y = px(9), wide - px(9), px(9)
         plate(left, y, px(34), px(34), px(17), "#7a5a3c")
-        c.create_text(left + px(17), y + px(17), text=SHIELD, font=(ICONS, -px(17)), fill=HOT)
+        on_canvas(c, left + px(17), y + px(17), SHIELD, px(17), HOT)
         x = left + px(44)
-        title = c.create_text(x, y - px(1), anchor="nw", width=right - x, text=f"{what[:1].upper()}{what[1:]}?", fill=INK, font=("Segoe UI Semibold", -px(15)))
+        title = c.create_text(x, y - px(1), anchor="nw", width=right - x, text=f"{what[:1].upper()}{what[1:]}?", fill=INK, font=font(px(15), True))
         bottom = c.bbox(title)[3]
         if where:
             where = where if len(where) <= 38 else where[:37] + "\u2026"
-            bottom = c.bbox(c.create_text(x, bottom, anchor="nw", text=f"in {where}", fill=DIM, font=("Segoe UI", -px(13))))[3]
+            bottom = c.bbox(c.create_text(x, bottom, anchor="nw", text=f"in {where}", fill=DIM, font=font(px(13))))[3]
         y = max(bottom, y + px(34)) + px(10)
         detail = "\n".join(rest).strip()
         if detail:                                           # the message or command itself
-            words = c.create_text(left + px(10), y + px(7), anchor="nw", width=right - left - px(20), text=detail, fill=INK, font=("Segoe UI", -px(13)))
+            words = c.create_text(left + px(10), y + px(7), anchor="nw", width=right - left - px(20), text=detail, fill=INK, font=font(px(13)))
             while c.bbox(words)[3] - y > px(150) and len(detail) > 20:
                 detail = detail[:-20]
                 c.itemconfigure(words, text=detail + "\u2026")
@@ -438,7 +621,7 @@ class App:
             back = plate(bx, y, w, h, px(18), colour, tag)
             usual = self.permit_art[-1]
             self.permit_art.append(self._plate(w, h, px(18), bright))
-            c.create_text(bx + w / 2, y + h / 2, text=text, fill=ink_, font=("Segoe UI Semibold", -px(14)), tags=tag)
+            c.create_text(bx + w / 2, y + h / 2, text=text, fill=ink_, font=font(px(14), True), tags=tag)
 
             def look(image, hand, item=back):
                 c.itemconfigure(item, image=image)
@@ -452,7 +635,7 @@ class App:
         if self.permit_lasts:
             button(2, "Allow for this task, don\u2019t ask again", ALWAYS, left, right - left, "#6e6e6e", "#7e7e7e", INK)
             y += h + px(8)
-        c.create_text(wide / 2, y, anchor="n", text="", fill="#c4c4c4", font=("Segoe UI", -px(12)), tags="hint")
+        c.create_text(wide / 2, y, anchor="n", text="", fill="#c4c4c4", font=font(px(12)), tags="hint")
         self.permit_high = y + px(21)
         c.configure(cursor="", width=wide, height=self.permit_high)
 
@@ -496,8 +679,11 @@ class App:
         self._fit()
         self.text.see("end")
 
-    def _add(self, kind: str, text: str, show: bool | None = True) -> None:
-        """`show`: False only keeps it in the chat and folds the card away; None leaves the card as it is."""
+    def _add(self, kind: str, text: str, show: bool | None = True, aloud: bool = True) -> None:
+        """`show`: False only keeps it in the chat and folds the card away; None leaves the card as it is.
+        `aloud`: a problem is also told to people who do not see the card."""
+        if kind == "bad" and aloud:
+            self._announce(text)
         self.said = self.said[-400:] + [(kind, text.strip())]
         if show is not None:
             self.missed = bool(show and self.panel.shown)
@@ -515,6 +701,12 @@ class App:
             self._fit()
         self._show_status()
 
+    def set_mic_minutes(self, minutes: int) -> None:
+        self.mic_minutes = minutes
+        self._save(mic_minutes=minutes)
+        if self.ear:
+            self.ear.last_voice = time.perf_counter()        # the new time starts now
+
     def toggle_chat(self) -> None:
         self.opened = not self.opened
         if not self.opened:
@@ -528,7 +720,9 @@ class App:
             self.mouth.enabled = self.speaker
             if not self.speaker:
                 self.mouth.hush()
+            self.mouth.prepare()
         self._save(speaker=self.speaker)
+        self._announce(f"My voice is {'on' if self.speaker else 'off'}.")
         self._show_status()
         if self.hint:
             self.hint = self.button_sound.hint
@@ -536,13 +730,15 @@ class App:
 
     def _type_here(self, _event=None) -> None:
         self.root.focus_force()
+        if MAC or self.typing:
+            desktop.take_keyboard(self.hwnd)
         self.entry.focus_set()
 
     def _show_status(self) -> None:
         """The line in the empty typing bar, and the icons."""
         on = bool(self.ear and self.ear.on)
         self.button_mic.hint = "Stop listening" if on else "Talk to ZeroDive"
-        self.button_sound.configure(text=SOUND if self.speaker else SOUND_OFF, fg=DIM if self.speaker else HOT)
+        on_label(self.button_sound, SOUND if self.speaker else SOUND_OFF, round(16 * self.unit), DIM if self.speaker else HOT)
         self.button_sound.hint = "Turn my voice off" if self.speaker else "Turn my voice on"
         words, colour = self.words, INK
         if self.hint:
@@ -586,7 +782,7 @@ class App:
                 x = (4 + i * 4.5) * u
                 c.create_line(x, 13 * u - h, x, 13 * u + h, width=round(2.4 * u), capstyle="round", fill=BLUE)
         else:
-            c.create_text(13 * u, 13 * u, text=MIC, font=(ICONS, -round(17 * u)), fill=DIM)
+            on_canvas(c, 13 * u, 13 * u, MIC, round(17 * u), DIM)
         if self.waiting == "confirm":
             left = max(0, math.ceil(self.permit_until - now))
             self.permit.itemconfigure("hint", text=(self.permit_heard or "Or say yes, no, or what to do instead") + f"  \u00b7  {left} s")
@@ -606,32 +802,41 @@ class App:
         if self.closing:
             return
         if self.panel.shown:
-            front = win32.foreground()
+            front = desktop.foreground()
             if front == self.parts[1]:
                 self.panel.focused = True
             elif self.panel.focused and front and front != self.parts[0]:
                 self.panel.close()                     # the user clicked somewhere else
         elif not self.opened and not self.waiting and self.card_high and time.perf_counter() > self.show_until:
-            x, y = win32.cursor()
+            x, y = desktop.cursor()
             l, t = self.x - round(15 * self.unit), min(self.y, self.card_top)
             if self.busy or l <= x < l + self.card_wide and t <= y < t + self.high + self.card_high + 10:
                 self.show_until = time.perf_counter() + 1      # still in use
             else:
                 self._fit()
+        if self.typing and time.perf_counter() - self.typing > 1 and not self.panel.shown and desktop.pid_of(desktop.foreground()) not in desktop.OWN_PIDS:
+            self.typing = 0.0                      # the user went to another window
+            self._reachable()
         if self.away and not self.panel.shown and self.agent and not self.agent.runner.marks:
             self._go_home(self.home)
-        ear = self.ear
-        if ear and ear.on and not self.busy and time.perf_counter() - ear.last_voice > MIC_TIMEOUT:
-            ear.close()
-            self._add("step", "The microphone turned itself off after 3 quiet minutes.")
+        if MAC and self.busy and time.perf_counter() - self.gave_back > 0.5:
+            self.gave_back = time.perf_counter()   # a click on our own buttons takes the keyboard there
+            self._give_back()
+        if self._mic_is_idle():
+            self.ear.close()
+            self._add("step", f"The microphone turned itself off after {self.mic_minutes} quiet minutes.")
             self._show_status()
         self.root.after(30, self._poll)
+
+    def _mic_is_idle(self) -> bool:
+        ear = self.ear
+        return bool(ear and ear.on and not self.busy and self.mic_minutes) and time.perf_counter() - ear.last_voice > 60 * self.mic_minutes
 
     def _watch_front(self) -> None:
         """Remember which window the user was in, by handle only. Nothing is read from it."""
         if not self.closing:
-            front = win32.foreground()
-            if front and win32.pid_of(front) not in win32.OWN_PIDS and win32.title(front):
+            front = desktop.foreground()
+            if front and desktop.pid_of(front) not in desktop.OWN_PIDS and desktop.title(front):
                 self.behind = front
             self.root.after(150, self._watch_front)
 
@@ -641,6 +846,7 @@ class App:
         self.entry.delete(0, "end")
         if text:
             self.submit(text)
+            self._return_keyboard()
 
     def heard(self, text: str, over: bool = False, sentence=None) -> None:            # from the ear's thread
         self.ui.put(lambda: self._heard(text, over, sentence) if sentence else self.submit(text, spoken=True, over=over))
@@ -648,7 +854,7 @@ class App:
     def _heard(self, text: str, over: bool, sentence) -> None:
         """`text` is a first draft. The exact words follow within about a second, and may still grow when the user talks on."""
         words = plain(text)
-        if words in STOP_WORDS:                    # stopping cannot wait, and a needless stop does no harm
+        if means_stop(words):                      # stopping cannot wait, and a needless stop does no harm
             sentence.taken = True
             return self.submit(text, spoken=True, over=over)
         if len(words.split()) > 1 and not (over or self.busy or self.waiting) and self.jobs.empty() and words not in NEW_CHAT:
@@ -665,7 +871,7 @@ class App:
         """For the agent: the exact words of the request it is getting ready for, or "" when they are no request."""
         text = sentence.take()
         words = plain(text)
-        if not words or words in STOP_WORDS or words in NEW_CHAT:
+        if not words or means_stop(words) or words in NEW_CHAT:
             self.ui.put(lambda: self.submit(text, spoken=True))
             return ""
         self.doing = text
@@ -696,7 +902,7 @@ class App:
             return
         if self.mouth:
             self.mouth.hush()
-        if words in STOP_WORDS:
+        if means_stop(words):
             waiting = []
             while not self.jobs.empty():           # also what was still to come
                 waiting.append(self.jobs.get_nowait())
@@ -706,19 +912,38 @@ class App:
             if self.busy and self.agent:
                 self.agent.hands.stop("you said stop")
             elif self.agent:
-                self.jobs.put(None)                # take the drawings off the screen
+                self.jobs.put(None)                # take the drawings off the screen, and let go of the goal
             return
         if spoken and (self.busy or over) and len(words.split()) < 2:
             self._add("step", f'Heard "{text}".', None)  # a stray word must not interrupt the work
             return
-        correction = bool(self.busy and self.agent and not simple_command(text))
-        self._add("you", text, self._subtitled(text, self.doing if correction else ""))
-        if correction:
-            # A correction, or the rest of the wish: the running task ends, and the new one knows about it.
-            self.agent.hands.stop(NEW_WORDS)
-            self.jobs.put((text, self.doing, None, spoken))
-        else:
-            self.jobs.put((text, "", None, spoken))              # "open Notepad" can wait until the running task is done
+        if not self.agent:                         # still starting
+            self._add("you", text, self._subtitled(text))
+            return self.jobs.put((text, "", None, spoken))
+        # Nothing waits in a line: the running task ends at once, and the new one knows about it and finishes both if they belong together.
+        with self.agent.turning:
+            during = self._unfinished()
+            if self.busy:
+                self.agent.hands.stop(NEW_WORDS)
+            self.jobs.put((text, during, None, spoken))
+        self._add("you", text, self._subtitled(text, during))
+
+    def _unfinished(self) -> str:
+        """What is running, and what was said but has not begun yet. The latter is taken out of the line."""
+        waiting = []
+        while not self.jobs.empty():
+            waiting.append(self.jobs.get_nowait())
+        words = [self.doing] if self.busy and self.doing else []
+        for job in waiting:
+            if self._is_request(job):
+                words += [w for w in (job[1], job[0]) if w and w not in words]
+            else:
+                self.jobs.put(job)
+        return " ... ".join(words)[-6000:]
+
+    @staticmethod
+    def _is_request(job) -> bool:
+        return isinstance(job, tuple) and len(job) > 2       # not a new model, a new chat or the end
 
     def _ignored(self, going_on: str) -> None:            # from the agent's thread
         """The last words were not meant for ZeroDive: take them off the card as well."""
@@ -758,9 +983,10 @@ class App:
             return
         try:
             self.ear.close() if self.ear.on else self.ear.open()
-        except Exception as e:  # noqa: BLE001 - no microphone, or Windows privacy settings block it
+        except Exception as e:  # noqa: BLE001 - no microphone, or the privacy settings block it
             self._add("bad", f"The microphone did not open: {e}")
         self.words = ""
+        self._announce("Listening." if self.ear.on else "The microphone is off.")
         self._show_status()
         if self.hint:
             self.hint = self.button_mic.hint
@@ -773,14 +999,13 @@ class App:
     def _tell(self, words: str) -> None:
         """An answer in the middle of a task that goes on."""
         self.ui.put(lambda: self._add("zerodive", words, True if self.subtitles else None))
-        if self.mouth:
-            self.mouth.say(words)
+        self.ui.put(lambda: self._speak(words))
 
     def _confirm(self, question: str) -> bool | str:
         """True, False, or what the user wants instead."""
         question, _, choices = question.partition("\n\nAllow it")
         self.permit_lasts = "for this task" in choices       # money, for example, is asked for every time
-        answer = self._wait("confirm", question, 60)
+        answer = self._wait("confirm", question, 180 if self.screen_reader else 60)       # listening to it takes longer
         return answer if isinstance(answer, str) else answer is True
 
     def _wait(self, kind: str, question: str, seconds: float):
@@ -791,6 +1016,11 @@ class App:
 
         def show():
             self.waiting = kind
+            self.question = question if kind == "ask" else f"{question} Allow it? Yes or no?"     # with the whole command or message in it
+            if self.screen_reader:
+                self._announce(self.question if self.ear and self.ear.on or self.typing else f"{self.question} {TYPE_KEY} lets you type the answer.")
+            elif self.mouth:
+                self.mouth.say(question.split("\n")[0] + (" Allow it?" if kind == "confirm" else ""))
             if kind == "confirm":
                 self.permit_question = question
                 self._draw_permit(question, time.perf_counter() + seconds)
@@ -799,8 +1029,6 @@ class App:
             self._add("zerodive", question)
             self._show_status()
         self.ui.put(show)
-        if self.mouth:
-            self.mouth.say(question.split("\n")[0] + (" Allow it?" if kind == "confirm" else ""))
         try:
             end = time.perf_counter() + seconds
             while True:
@@ -836,11 +1064,11 @@ class App:
     def _reachable(self) -> None:
         """While ZeroDive works, the card lets clicks through, unless it asks something or shows the settings.
         The bar's buttons still work, without taking the keyboard."""
-        yes = bool(not self.busy or self.waiting or self.panel.shown)
+        yes = bool(not self.busy or self.waiting or self.panel.shown or self.typing)
         bar, card, closer = self.parts
-        click_through(card, not yes)
+        desktop.click_through(card, not yes)
         for part in (bar, closer):
-            never_active(part, not yes)
+            desktop.never_active(part, not yes)
 
     def _pause(self, paused: bool) -> None:
         def show():
@@ -856,15 +1084,23 @@ class App:
     def _aside(self, *points):
         """Let a click of our own reach what lies under the bar."""
         bar = [self.parts[0], self.parts[2]] if any(self._on_bar(*p) for p in points) else []
-        for part in bar:
-            click_through(part, True)
+        self._through(bar, True)
         try:
             yield
         finally:
             if bar:
-                time.sleep(0.05)     # Windows delivers the click a moment later
+                time.sleep(0.05)     # the click is delivered a moment later
+            self._through(bar, False)
+
+    def _through(self, bar: list[int], on: bool) -> None:
+        def change():
             for part in bar:
-                click_through(part, False)
+                desktop.click_through(part, on)
+        if not (MAC and bar):
+            return change()
+        done = threading.Event()                   # a Mac allows this only on the window's own thread
+        self.ui.put(lambda: (change(), done.set()))
+        done.wait(0.5)
 
     def _work(self) -> None:
         overlay = Overlay()
@@ -873,8 +1109,9 @@ class App:
         self.agent = Agent(self.model, eyes, Hands(), confirm=self._confirm, ask=self._ask, overlay=overlay,
                            show=lambda s: self.ui.put(lambda: self._add("step", s, None)), say=self._tell)
         self.agent.hands.aside, self.agent.hands.on_bar = self._aside, self._on_bar
-        self.agent.hands.on_pause, self.agent.hands.hold = self._pause, lambda: self.panel.shown
-        self.agent.on_ignore = self._ignored
+        self.agent.hands.on_pause, self.agent.hands.hold = self._pause, lambda: self.panel.shown or bool(self.typing)
+        self.agent.on_ignore, self.agent.screen_reader = self._ignored, self.screen_reader
+        self.agent.newer = lambda: any(self._is_request(job) for job in list(self.jobs.queue))
         self.overlay, self.eyes = overlay, eyes
         if self.model:
             self.model.warm()
@@ -888,6 +1125,7 @@ class App:
                 continue
             if task is None:
                 self.agent.runner.clear_marks()
+                self.agent.end_goal(STOPPED)
                 continue
             if isinstance(task, Model):
                 old = self.agent.model
@@ -907,17 +1145,17 @@ class App:
             self._run(*task)
 
     def _run(self, task: str, during: str = "", sentence=None, spoken: bool = False) -> None:
-        self.doing = f"{during} ... {task}"[-600:] if during else task
+        self.doing = f"{during} ... {task}"[-6000:] if during else task
         def begin():
             self.busy = True
             self._reachable()
             self._show_status()
         self.ui.put(begin)
-        front = win32.foreground()
-        if not self.panel.shown and (not front or win32.pid_of(front) in win32.OWN_PIDS):
-            behind = self.behind if win32.user32.IsWindow(self.behind) else next((x.hwnd for x in win32.windows()), 0)
+        front = desktop.foreground()
+        if not self.panel.shown and (not front or desktop.pid_of(front) in desktop.OWN_PIDS):
+            behind = self.behind if desktop.exists(self.behind) else next((x.hwnd for x in desktop.windows()), 0)
             if behind:
-                win32.activate(behind)
+                desktop.activate(behind)
         try:
             out = self.agent.run(task, during, (lambda: self._exact(sentence)) if sentence else None, spoken)
         except Exception as e:  # noqa: BLE001 - keep the window alive, and say what went wrong
@@ -938,9 +1176,11 @@ class App:
             if not replaced:
                 # A command that worked needs no words. One that did not must say so, unless the user stopped it on purpose.
                 show = self._subtitled(self.doing if sentence else task, during) if good else out.status != "stopped" or "clicked" in out.answer
-                self._add("zerodive" if good else "bad", words, show)
-                if self.mouth and out.status != "stopped":
-                    self.mouth.say(words)
+                self._add("zerodive" if good else "bad", words, show, aloud=False)
+                if out.status != "stopped":
+                    self._speak(words)
+                else:
+                    self._announce("Stopped.")
             self._make_room(marks or [])
             self._show_status()
         self.ui.put(end)
@@ -949,7 +1189,7 @@ class App:
         """Never sit on top of the thing we are pointing at."""
         if self.panel.shown:                       # not away from under the user's mouse
             return self._fit()
-        l, t, r, b = win32.monitor_rect(self.x + self.wide // 2, self.y)
+        l, t, r, b = desktop.monitor_rect(self.x + self.wide // 2, self.y)
         high, gap = self.high + round(8 * self.unit) + self.card_high, round(24 * self.unit)
         places = [self.home, (r - self.wide - gap, t + gap), (l + gap, t + gap), ((l + r - self.wide) // 2, b - high - gap)]
         covers = lambda p: sum(p[0] < m[2] + 20 and m[0] - 20 < p[0] + self.wide and p[1] < m[3] + 20 and m[1] - 20 < p[1] + high for m in marks)
@@ -985,7 +1225,7 @@ class App:
         found = ["ZeroDive", "Zero Dive"]
         if self.agent:
             apps = self.agent.runner.apps
-            for x in win32.windows(minimized=True)[:15]:
+            for x in desktop.windows(minimized=True)[:15]:
                 last = re.split(r"\s[-|\u2013\u2014]\s", x.title)[-1].strip()
                 if apps.find(last, wait=5):
                     found.append(last)
@@ -1000,17 +1240,18 @@ class App:
             own = found["careful"]
             if isinstance(own, OnPC):              # have it ready before the first word
                 if not own.here():
-                    self.ui.put(lambda: self._add("step", "Downloading the speech model for this PC, only this once (32 MB)\u2026"))
+                    self.ui.put(lambda: self._add("step", f"Downloading the speech model for this {PC}, only this once (32 MB)\u2026"))
                 if problem := own.check():
                     raise RuntimeError(f"the speech model could not be made ready ({problem})")
             ear = self._new_ear(found)
         except Exception as e:  # noqa: BLE001 - typing still works
             message = f"Voice is not available: {type(e).__name__}: {str(e)[:200]}"
             self.want_voice = False
-            self.ui.put(lambda: (self._add("bad", message), self._show_status()))
+            self.ui.put(lambda: (self._add("bad", message), self._greet(), self._show_status()))
             return
 
-        self.ui.put(lambda: self._use_ear(ear, self.want_listen))
+        # With a screen reader, the microphone waits for its key: it would hear the screen reader and take that for requests.
+        self.ui.put(lambda: (self._use_ear(ear, self.want_listen and not self.screen_reader), self._greet()))
 
     def _new_ear(self, found: dict):
         from .voice import Ear
@@ -1023,8 +1264,9 @@ class App:
         if self.mouth:
             self.mouth.ear = ear
         else:
-            self.mouth = Mouth(ear)
+            self.mouth = Mouth(ear, self.voice)
             self.mouth.enabled = self.speaker
+            self.mouth.prepare()
         ear.interrupted = self.mouth.hush
         self.ear = ear
         if on:
@@ -1032,20 +1274,16 @@ class App:
         self._show_status()
 
     def _hotkey(self) -> None:
-        if not win32.user32.RegisterHotKey(None, 1, 0x0001 | 0x0002 | 0x4000, ord("G")):
-            self.ui.put(lambda: self._add("step", f"{HOTKEY} is taken by another program; use the mic button."))
-            return
-        msg = w.MSG()
-        while win32.user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-            if msg.message == 0x0312:
-                self.ui.put(self.toggle_mic)
+        def taken(shifted: bool):
+            words = f"{TYPE_KEY} is taken by another program." if shifted else f"{HOTKEY} is taken by another program; use the mic button."
+            self.ui.put(lambda: (self._add("step", words), self._announce(words)))
+        desktop.hotkey(lambda: self.ui.put(self.toggle_mic), lambda: self.ui.put(self._call_keyboard), taken)
 
     def quit(self) -> None:
         if self.closing:
             return
         self.closing = True
-        if _only:
-            ctypes.windll.kernel32.CloseHandle(ctypes.c_void_p(_only))     # it may be opened again right away
+        desktop.let_go()
         if self.agent:
             self.agent.hands.stop("ZeroDive was closed")
         self.answers.put(None)
@@ -1068,22 +1306,6 @@ class App:
         self.root.after(20, self._last_poll)
 
 
-def already_open() -> bool:
-    """Two bars would both listen and both act, so a second start only shows the first one."""
-    global _only
-    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel.CreateMutexW.restype = ctypes.c_void_p
-    _only = kernel.CreateMutexW(None, False, "ZeroDive is open")
-    if ctypes.get_last_error() != 183:
-        return False
-    find = ctypes.WinDLL("user32").FindWindowW
-    find.restype = ctypes.c_void_p
-    window = find("TkTopLevel", "ZeroDive")
-    if window:
-        win32.user32.SetForegroundWindow(ctypes.c_void_p(window))
-    return True
-
-
 def _leave(app: App) -> None:
     """Closed in the middle of a task, the agent may still be waiting for the model's reply. Do not wait with it."""
     while not app.closing:
@@ -1095,13 +1317,13 @@ def _leave(app: App) -> None:
 
 
 def start(spec: str = "", voice: bool = True) -> int:
-    if already_open():
+    if desktop.already_open():
         return 0
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("ZeroDive")     # its own icon on the taskbar
+    desktop.own_app()
     try:
         model, problem = Model(spec), ""
     except ModelError as e:
-        model, problem = None, f"No AI model yet: {e}"
+        model, problem = None, "I need an AI model first. Right-click this bar, choose a provider and paste its key." if "no API key" in str(e) else f"No AI model yet: {e}"
     app = App(model, problem, voice)
     threading.Thread(target=_leave, args=(app,), daemon=True).start()
     app.root.mainloop()

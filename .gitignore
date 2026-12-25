@@ -12,3 +12,9 @@ window.json
 *.jpeg
 .claude/
 speech_model/
+voice_model/
+
+# Made by mac/install.sh and the Mac tests
+.uv/
+.python/
+shots/

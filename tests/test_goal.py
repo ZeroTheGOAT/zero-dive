@@ -14,7 +14,7 @@ from zerodive.hands import Stopped
 from zerodive.models import Timing
 from zerodive.runner import Result, Runner
 from zerodive.script import parse
-from zerodive.win32 import Window
+from zerodive.window import Window
 
 
 def control(n, role, name, rect=(10, 10, 90, 30), key=None):
@@ -76,9 +76,9 @@ class FakeModel:
 
 @pytest.fixture
 def make(monkeypatch):
-    monkeypatch.setattr(agent_module.win32, "running_games", lambda: [])
-    monkeypatch.setattr(agent_module.win32, "self_elevated", lambda: False)
-    monkeypatch.setattr(agent_module.win32, "windows", lambda minimized=False: [])
+    monkeypatch.setattr(agent_module.desktop, "running_games", lambda: [])
+    monkeypatch.setattr(agent_module.desktop, "self_elevated", lambda: False)
+    monkeypatch.setattr(agent_module.desktop, "windows", lambda minimized=False: [])
     monkeypatch.setattr(Agent, "_logs", staticmethod(lambda: False))
     monkeypatch.setattr("zerodive.runner.Apps._load", lambda self: self._ready.set())
 
@@ -119,7 +119,7 @@ def test_the_goal_goes_on_after_new_words_but_not_after_stop(make):
         assert a.run("play").status == "stopped"
         assert a.goal_state.startswith(state)
         a.run("fast, do it")
-        assert "Goal: win (" + state in a.model.asked[1][0]
+        assert ("Goal: win (" if reason == NEW_WORDS else "Over, not part of the task: win (") + state in a.model.asked[1][0]
 
 
 def test_it_decides_by_itself_before_it_asks(make):

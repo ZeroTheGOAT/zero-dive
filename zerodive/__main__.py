@@ -8,12 +8,13 @@ import sys
 import threading
 import time
 
-from . import models, win32
+from . import models
 from .agent import Agent
 from .eyes import ACTIONABLE, Eyes
 from .hands import Hands
 from .overlay import Overlay
 from .models import CONFIG, PROVIDERS, Model, ModelError, load_env
+from .system import MAC, PC, SYSTEM, desktop
 
 
 def doctor(spec: str) -> int:
@@ -22,6 +23,10 @@ def doctor(spec: str) -> int:
     def line(good: bool | None, text: str) -> None:
         print(("  ok    " if good else "  note  " if good is None else "  FAIL  ") + text)
 
+    missing = desktop.missing_permissions()
+    if MAC:
+        line(not missing, "allowed in System Settings" if not missing else f"not allowed yet in System Settings > Privacy & Security: {', '.join(missing)}")
+        ok &= not missing
     eyes = Eyes()
     try:
         scene = eyes.scene(3)
@@ -32,13 +37,13 @@ def doctor(spec: str) -> int:
         ok &= bool(frame.any())
     finally:
         eyes.close()
-    games = win32.running_games()
+    games = desktop.running_games()
     line(not games, "no anti-cheat game running" if not games else f"close {', '.join(games)} before using ZeroDive")
-    line(not win32.self_elevated(), "running as a normal user")
+    line(not desktop.self_elevated(), "running as a normal user")
     keys = [n for n, p in PROVIDERS.items() if p.key and CONFIG.get(p.key)]
     spare = [p.key for p in PROVIDERS.values() if p.key and os.environ.get(p.key) and not CONFIG.get(p.key)]
     if spare:
-        line(None, f"{', '.join(spare)} set in Windows, not used. To allow it, put ZERODIVE_USE_SYSTEM_KEYS=1 in .env")
+        line(None, f"{', '.join(spare)} set in {SYSTEM}, not used. To allow it, put ZERODIVE_USE_SYSTEM_KEYS=1 in .env")
     line(bool(keys) or None, "keys found for: " + ", ".join(keys) if keys else "no API key yet: copy .env.example to .env and add one")
     if keys or spec:
         try:
@@ -68,7 +73,7 @@ def calibrate(spec: str) -> int:
 def main() -> int:
     for stream in filter(None, (sys.stdout, sys.stderr)):  # both are missing when started without a console
         stream.reconfigure(encoding="utf-8", errors="replace")
-    p = argparse.ArgumentParser(prog="zerodive", description="Tell your PC what to do.")
+    p = argparse.ArgumentParser(prog="zerodive", description=f"Tell your {PC} what to do.")
     p.add_argument("task", nargs="*", help='what to do, or "doctor" / "calibrate"')
     p.add_argument("-m", "--model", default="", help="provider or provider:model, for example deepseek or openrouter:openai/gpt-6-luna")
     p.add_argument("--terminal", action="store_true", help="chat here instead of in the ZeroDive window")

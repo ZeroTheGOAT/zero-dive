@@ -1,12 +1,16 @@
-comtypes==1.5.1
+comtypes==1.5.1; sys_platform == "win32"
 pillow==13.0.0
 numpy==2.5.5
 mss==10.2.0
-dxcam==0.3.0
+dxcam==0.3.0; sys_platform == "win32"
 httpx==0.29.0
 h2==4.4.1
-opencv-python==5.1.0.95
+opencv-python==5.1.0.95; sys_platform == "win32"
 sounddevice==0.5.6
-onnxruntime==1.32.0
+onnxruntime==1.32.0; sys_platform != "darwin" or platform_machine == "arm64"
+onnxruntime==1.22.1; sys_platform == "darwin" and platform_machine == "x86_64"
+pyobjc-framework-Cocoa==13.1; sys_platform == "darwin"
+pyobjc-framework-Quartz==13.1; sys_platform == "darwin"
+pyobjc-framework-ApplicationServices==13.1; sys_platform == "darwin"
 pytest==9.2.0
 websockets==17.4
