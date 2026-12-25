@@ -1,0 +1,31 @@
+# Using ZeroDive
+
+To install it, see the [README](../README.md#quick-start).
+
+A small bar opens at the top of the screen with the microphone on. Drag it anywhere; the X appears when the mouse is on it. Say what you want, for example:
+
+- "Open calculator." "What is 47 times 12?"
+- "Which button gives me the square root?" It circles the button by hand, with an arrow and a label, and does not press it. The drawing goes away when you click the button, press Esc, ask for something else, or after 2 minutes.
+- "Draw a circle around the dog", "make it blue and thicker", "underline that title", "draw an arrow from this to that", "write hello on the screen", "clear the drawings". It can point at things that are only part of a picture.
+- "Okay, press it for me." It remembers the chat until you say "new chat" (or right-click the bar) or close it.
+- "Play this game with me", then "faster", "not there, further north". It keeps a goal until all of it is finished, and your next words go on with it. It looks at the pictures, turns and zooms a map or globe with the mouse, and decides by itself instead of asking you.
+- "Place the mouse on the taskbar", "on the minimize button of Notepad", "in the top right corner", "a bit to the left". It moves the mouse there and does not click. A taskbar that hides itself comes up.
+- "Minimize this", "close Notepad", "close this tab". It clicks the window's own button with the mouse, and asks Windows directly only when that does not work.
+- "Stop."
+
+The speaker button turns its spoken answers off or on, and ZeroDive remembers that. The speaker, mic and close buttons also work while a task is running. Subtitles appear only when you ask something, or when a command fails or needs your OK. To turn them off, right-click the bar and untick "Subtitles when I ask something"; "Show the chat" in the same menu has everything that was said. `Ctrl+Alt+G` turns the microphone on and off. It also turns itself off after 3 quiet minutes. You can type instead. One task without the window: `.venv\Scripts\python -m zerodive "open calculator"`. Choose a model with `-m openrouter:openai/gpt-6-luna`.
+
+**When it asks for permission:** say yes or no, or what you want instead. "Don't reset, continue" refuses the reset, and the task goes on with your words. Only a clear yes is taken as a yes.
+
+**To give permission once for a whole task:** name what it may do, in the request or as the answer: "you have my permission to reset", "you can reset as many times as you want", "yes, and don't ask again". Or press "Allow for this task" on the card. It counts for what you named, in the program where it is first used, and until the task is over (Reset: until a new chat). "Don't ask again" without saying for what makes each kind of step ask only once. "Ask me first" takes it back. Paying, transferring money, formatting, and resetting a password, an account or a PC are asked every time. Only your own words count, never text on the screen.
+
+**To change the model:** right-click the bar. Choose the provider, the model and the thinking effort (only the efforts that model offers are shown). If a provider has no key yet, paste one there; it is kept in `.env` on this PC. ZeroDive asks the new model one tiny question first and keeps the old one if it does not answer; the first time, it also checks with six small pictures how well the model points at things. This choice is remembered and comes before `ZERODIVE_MODEL` in `.env`. ZeroDive acts without thinking, where the model allows that, and uses this effort only after two failures in a row. Claude's own address does not take an effort; through OpenRouter it does.
+
+**To change who writes down your speech:** right-click the bar and choose the transcription provider (OpenRouter, Mistral, OpenAI or Groq) and its model. The list shows only models your key may use. ZeroDive lets the new one hear one second of near silence first, and keeps the old one if it does not answer. Only the chosen one ever gets sound. Most models write the words down when you finish speaking; only Inworld's live model shows them while you speak.
+
+**To stop it:** say "stop" or press Esc.
+
+**When you take the mouse:** ZeroDive lets go at once and waits; the bar says "Paused, the mouse is yours". It goes on when the mouse has been still for 2 seconds, or 4 seconds after a click or a key of yours. If you clicked or typed, it looks at the screen again before it does anything. A tiny bump does not count. It cannot notice you during the few milliseconds of its own click, during a drag (under a second), or your keys while it is typing itself. (OpenAI [says](https://help.openai.com/articles/20001745) Skydive pauses too and may take the pointer again when you stop; it gives no time.)
+
+**Close ZeroDive before playing Valorant** or any game with anti-cheat. ZeroDive refuses to start while it sees one running, but its list of games is short.
+

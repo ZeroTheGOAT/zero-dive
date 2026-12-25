@@ -1,0 +1,23 @@
+# Safety, privacy and limits
+
+## Safety and privacy
+
+- It asks before clicking things like Send, Delete, Pay, Install or Submit, before pressing Enter in chat and mail apps, and before typing into a command window. This works by recognising words and app names, so it can miss some.
+- The names and contents of controls in the front window, titles of other open windows, and sometimes a screenshot, go to the model provider you choose. Fields marked as passwords are masked in the list, but not in screenshots. Set `ZERODIVE_VISION=never` to send no screenshots.
+- Screenshots are never saved on this PC. The last 8 of a chat stay in memory, so that it remembers what it saw. The latest 3 are sent along with each new one, and all 8 when it is stuck. A new chat (also in the middle of a task) or closing ZeroDive forgets them, on this PC; what the model provider keeps is up to the provider.
+- The sound of what you say goes to the transcription service you chose, together with the names of your open apps and desktop shortcuts so it spells them right (names only through OpenRouter). Without a choice in the window, `ZERODIVE_STT`, `ZERODIVE_STT_BACKUP` and `ZERODIVE_STT_FINAL` in `.env` decide. Only speech is sent, not the silence in between, but that includes anyone talking near the microphone while it is on. ZeroDive saves no sound.
+- Speech is never turned into text on this PC. When the service cannot be reached or refuses because the credit is low (OpenRouter wants at least $0.50 left on the key for most of them), ZeroDive tells you so.
+- While a mark is showing, ZeroDive keeps reading that window on this PC so the mark can follow the button. That is not sent anywhere.
+- `logs/` keeps a record of every action on this PC as text, including what you said, typed text and its questions; `logs/speech.jsonl` also says which service wrote down each sentence. A new chat does not delete it.
+- Only keys in `.env` are used, unless it says `ZERODIVE_USE_SYSTEM_KEYS=1`.
+
+## Limits
+
+- **Barely measured yet:** how often a real model picks the right action. That decides whether it feels as good as Skydive.
+- It cannot react to moving things, such as games or video, as fast as Skydive: each look and decision takes about 2 seconds. It plays a guessing game such as Cam Guesser by itself, but how good the guesses are depends on the model.
+- Apps that hide their controls fall back to screenshots, which are slower and depend on the model's eyesight.
+- Tested only at 125% scaling on one screen.
+- It cannot control programs running as administrator.
+- Voice is English only and has not been tested with real people, accents or a noisy room. Anyone near the microphone can give it commands while it is on.
+- It keeps listening while it speaks, and goes quiet when you talk over it. Loud speakers can still drown you out; headphones or the speaker button avoid that.
+
