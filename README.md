@@ -129,6 +129,10 @@ Bug reports and pull requests are welcome. The most useful reports say what you 
 
 The tests in `bench/` use the real mouse and keyboard; see [how to run them](docs/benchmarks.md). [DESIGN.md](DESIGN.md) has the research behind ZeroDive.
 
+## License
+
+[MIT](LICENSE)
+
 ---
 
 ZeroDive is an independent project and is not affiliated with OpenAI.
