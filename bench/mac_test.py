@@ -181,6 +181,8 @@ def control() -> None:
         finally:
             eyes.screen.jpeg = real
             hands.arm()
+            do('close "Calculator"')
+            do('close "TextEdit"', ("ok", "weak", "fail"))
 
     @part
     def windows():
@@ -289,7 +291,7 @@ def control() -> None:
         check("a key press is counted", until(lambda: desktop.last_input() != before, 1), (before, desktop.last_input()))
 
     try:
-        for test in (mouse, textedit, windows, calculator, dock, browser, drawing, stopping):
+        for test in (mouse, textedit, windows, calculator, asks_first, dock, browser, drawing, stopping):
             test()
     finally:
         overlay.close()
