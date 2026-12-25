@@ -66,6 +66,7 @@ class App:
         self.pondering = False                     # the model is thinking before it writes
         self.permit_lasts = False                  # this may be allowed for the whole task
         self.paused = False                        # the user has the mouse, so ZeroDive waits
+        self.missed = False                        # an answer that the open settings cover
         self.away = False                          # the bar moved aside for a drawing
         self._build()
         if problem:
@@ -137,8 +138,8 @@ class App:
             part.bind("<Button-1>", self._grab)
             part.bind("<B1-Motion>", self._drag)
             part.bind("<ButtonRelease-1>", self._dropped)
-        for part in (self.entry, self.status, self.button_mic, self.button_sound, self.text):
-            part.bind("<Button-3>", self._menu)
+        r.bind("<Button-3>", self._menu)           # anywhere on the bar, also between its buttons
+        self.card.bind("<Button-3>", lambda _e: self.panel.shown or self._menu())
 
         r.protocol("WM_DELETE_WINDOW", self.quit)
         # Shown once out of sight, so that it knows its width before the first text has to be measured.
@@ -270,9 +271,29 @@ class App:
         except OSError:
             pass                                   # only a convenience
 
-    def _menu(self, _event) -> None:
-        if not self.busy and not self.waiting:
-            self.panel.toggle()
+    def _menu(self, _event=None) -> None:
+        """Always there, also during a task or a question. Those wait until the settings are closed."""
+        self.panel.toggle()
+
+    def _show_part(self) -> None:
+        """What the card holds: the settings, a request for permission, or the chat."""
+        for part in (self.panel.frame, self.permit, self.text):
+            part.pack_forget()
+        part = self.panel.frame if self.panel.shown else self.permit if self.waiting == "confirm" else self.text
+        part.pack(side="top", fill="both", expand=True)
+
+    def _give_back(self) -> None:
+        """The settings close during a task: the keyboard goes back to the program it works in."""
+        front = win32.foreground()
+        if self.busy and not self.waiting and win32.pid_of(front) in win32.OWN_PIDS and win32.user32.IsWindow(self.behind):
+            win32.activate(self.behind)
+
+    def _settings_closed(self) -> None:
+        if self.missed:                            # an answer came while the settings covered it
+            self.missed = False
+            self.show_until = time.perf_counter() + 10
+        self._fill()
+        self._show_status()
 
     def move_home(self) -> None:
         self._go_home()
@@ -439,10 +460,10 @@ class App:
     def _fit(self) -> None:
         """Make the card as high as what it shows, or fold it away."""
         shown = self.card_high > 0
-        if self.waiting == "confirm":
-            self.card_high = self.permit_high + 2 * round(7 * self.unit)
-        elif self.panel.shown:
+        if self.panel.shown:
             self.card_high = self.panel.high + 2 * round(7 * self.unit)
+        elif self.waiting == "confirm":
+            self.card_high = self.permit_high + 2 * round(7 * self.unit)
         elif self.said and (self.opened or self.waiting or time.perf_counter() < self.show_until):
             u = self.unit
             if not shown:
@@ -479,6 +500,7 @@ class App:
         """`show`: False only keeps it in the chat and folds the card away; None leaves the card as it is."""
         self.said = self.said[-400:] + [(kind, text.strip())]
         if show is not None:
+            self.missed = bool(show and self.panel.shown)
             self.show_until = time.perf_counter() + max(7, min(25, 4 + len(text) / 14)) if show else 0    # time to read it
         self._fill()
 
@@ -530,6 +552,8 @@ class App:
             words = "\u2026" + words[-room:] if len(words) > room else words      # the newest words matter
         elif self.waiting:
             words, colour = "Say yes or no" if self.waiting == "confirm" else "Say or type your answer", BLUE
+        elif self.busy and self.panel.shown:
+            words, colour = "Paused for the settings", HOT
         elif self.paused:
             words, colour = "Paused, the mouse is yours", HOT
         elif self.busy:
@@ -594,7 +618,7 @@ class App:
                 self.show_until = time.perf_counter() + 1      # still in use
             else:
                 self._fit()
-        if self.away and self.agent and not self.agent.runner.marks:
+        if self.away and not self.panel.shown and self.agent and not self.agent.runner.marks:
             self._go_home(self.home)
         ear = self.ear
         if ear and ear.on and not self.busy and time.perf_counter() - ear.last_voice > MIC_TIMEOUT:
@@ -762,36 +786,44 @@ class App:
     def _wait(self, kind: str, question: str, seconds: float):
         while not self.answers.empty():
             self.answers.get_nowait()
+        while self.panel.shown:                    # a question must be seen
+            self.agent.hands.sleep(0.05)
 
         def show():
-            self.panel.close()
             self.waiting = kind
             if kind == "confirm":
                 self.permit_question = question
                 self._draw_permit(question, time.perf_counter() + seconds)
-                self.text.pack_forget()
-                self.permit.pack(fill="both", expand=True)
-            self._reachable(True)
+            self._show_part()
+            self._reachable()
             self._add("zerodive", question)
             self._show_status()
         self.ui.put(show)
         if self.mouth:
             self.mouth.say(question.split("\n")[0] + (" Allow it?" if kind == "confirm" else ""))
         try:
-            answer = self.answers.get(timeout=seconds)
+            end = time.perf_counter() + seconds
+            while True:
+                before = time.perf_counter()
+                try:
+                    answer = self.answers.get(timeout=0.1)
+                    break
+                except queue.Empty:
+                    now = time.perf_counter()
+                    if self.panel.shown:           # the time stands still while the settings cover the question
+                        end += now - before
+                        self.permit_until += now - before
+                    elif now > end:
+                        return None
             self.agent.hands.check()               # a new chat, or closing, ends the task instead of answering
             return answer
-        except queue.Empty:
-            return None
         finally:
             def hide():
                 self.waiting = ""
                 self.show_until = 0                # the question has been answered
-                if kind == "confirm":
-                    self.permit.pack_forget()
-                    self.text.pack(side="top", fill="both", expand=True)
+                self._show_part()
                 self._fit()
-                self._reachable(not self.busy)
+                self._reachable()
                 self._show_status()
             self.ui.put(hide)
 
@@ -801,8 +833,10 @@ class App:
             self.answers.put(allowed)
 
     # --- the agent's thread -----------------------------------------------------------------
-    def _reachable(self, yes: bool) -> None:
-        """While ZeroDive works, the card lets clicks through. The bar's buttons still work, without taking the keyboard."""
+    def _reachable(self) -> None:
+        """While ZeroDive works, the card lets clicks through, unless it asks something or shows the settings.
+        The bar's buttons still work, without taking the keyboard."""
+        yes = bool(not self.busy or self.waiting or self.panel.shown)
         bar, card, closer = self.parts
         click_through(card, not yes)
         for part in (bar, closer):
@@ -839,7 +873,7 @@ class App:
         self.agent = Agent(self.model, eyes, Hands(), confirm=self._confirm, ask=self._ask, overlay=overlay,
                            show=lambda s: self.ui.put(lambda: self._add("step", s, None)), say=self._tell)
         self.agent.hands.aside, self.agent.hands.on_bar = self._aside, self._on_bar
-        self.agent.hands.on_pause = self._pause
+        self.agent.hands.on_pause, self.agent.hands.hold = self._pause, lambda: self.panel.shown
         self.agent.on_ignore = self._ignored
         self.overlay, self.eyes = overlay, eyes
         if self.model:
@@ -875,13 +909,12 @@ class App:
     def _run(self, task: str, during: str = "", sentence=None, spoken: bool = False) -> None:
         self.doing = f"{during} ... {task}"[-600:] if during else task
         def begin():
-            self.panel.close()
             self.busy = True
-            self._reachable(False)
+            self._reachable()
             self._show_status()
         self.ui.put(begin)
         front = win32.foreground()
-        if not front or win32.pid_of(front) in win32.OWN_PIDS:
+        if not self.panel.shown and (not front or win32.pid_of(front) in win32.OWN_PIDS):
             behind = self.behind if win32.user32.IsWindow(self.behind) else next((x.hwnd for x in win32.windows()), 0)
             if behind:
                 win32.activate(behind)
@@ -896,7 +929,7 @@ class App:
 
         def end():
             self.busy = False
-            self._reachable(True)
+            self._reachable()
             replaced = out.answer in (NEW_WORDS, NEW_CHAT_ASKED, NO_REQUEST, NOT_MEANT)
             good = out.status == "done"
             words = out.answer or ("Done." if good else out.status)
@@ -914,6 +947,8 @@ class App:
 
     def _make_room(self, marks: list) -> None:
         """Never sit on top of the thing we are pointing at."""
+        if self.panel.shown:                       # not away from under the user's mouse
+            return self._fit()
         l, t, r, b = win32.monitor_rect(self.x + self.wide // 2, self.y)
         high, gap = self.high + round(8 * self.unit) + self.card_high, round(24 * self.unit)
         places = [self.home, (r - self.wide - gap, t + gap), (l + gap, t + gap), ((l + r - self.wide) // 2, b - high - gap)]

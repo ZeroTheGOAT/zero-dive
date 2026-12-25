@@ -99,6 +99,8 @@ class Hands:
         self._held, self._click_time = False, 0.0
         self.aside = lambda *points: contextlib.nullcontext()   # moves our own bar out of the way of a click
         self.on_bar = lambda x, y: False
+        self.hold = lambda: False        # the settings are open, so the user needs the mouse and keyboard
+        self._their_esc = False          # an Esc that was meant for the settings is still down
         self._resting: tuple[int, int] | None = None            # where the user's pointer was on our bar
         if watch_user:
             threading.Thread(target=self._watch, daemon=True).start()
@@ -122,6 +124,10 @@ class Hands:
         self._reason = reason
         self._stop.set()
 
+    def ignore_esc(self) -> None:
+        """This press of Esc was for the settings. It counts again once the key is up."""
+        self._own_esc, self._their_esc = time.perf_counter(), True
+
     @property
     def stopped(self) -> bool:
         return self._stop.is_set()
@@ -137,7 +143,12 @@ class Hands:
             if not self._armed or self._stop.is_set():
                 continue
             # 0x8000: held now. 0x0001: tapped since the last look, however briefly.
-            if win32.user32.GetAsyncKeyState(0x1B) & 0x8001 and time.perf_counter() - self._own_esc > 0.3:
+            esc = win32.user32.GetAsyncKeyState(0x1B)
+            if esc & 0x8001 and self.hold() and win32.pid_of(win32.foreground()) in win32.OWN_PIDS:
+                self._their_esc = True           # it goes back or closes the settings, and does not stop the task
+            elif not esc & 0x8001:
+                self._their_esc = False
+            if esc & 0x8001 and not self._their_esc and time.perf_counter() - self._own_esc > 0.3:
                 self.stop("you pressed Esc")
                 continue
             if not self._lock.acquire(blocking=False):
@@ -157,7 +168,7 @@ class Hands:
                     own = bool(front) and win32.pid_of(front) in win32.OWN_PIDS      # a new request, in our own bar
                     self.meddled = self.meddled or not own
                     self._touch(self.AFTER_MOVING if own else self.AFTER_USING)
-                elif not self._lost:
+                elif not self._lost and win32.pid_of(front) not in win32.OWN_PIDS:
                     self._front = front
                 self._held = held
             finally:
@@ -189,7 +200,7 @@ class Hands:
     @property
     def taken(self) -> bool:
         """The user is using the mouse or keyboard."""
-        return time.perf_counter() < self._until
+        return self.hold() or time.perf_counter() < self._until
 
     def give_way(self) -> None:
         """Wait until the user has let go of the mouse. "Stop", Esc and new words still get through."""

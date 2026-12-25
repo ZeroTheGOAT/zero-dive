@@ -87,7 +87,7 @@ def main() -> int:
             under = (app.x + 60, app.y + app.high // 2)
             stopped = []
 
-            def task(_task, _during="", _exact=None):
+            def task(_task, _during="", _exact=None, _spoken=False):
                 hands.arm()
                 try:
                     hands.type("ab" * 100, slow=True)        # about 4 seconds
@@ -173,7 +173,7 @@ def main() -> int:
             def subtitle(text, status="done", answer="It is 564."):
                 """What the card shows while the request runs, and after it."""
                 n, during = len(app.results), []
-                app.agent.run = lambda task, _during="", _exact=None: (app.agent.show("a step"), time.sleep(0.3), during.append(app.card_high > 0),
+                app.agent.run = lambda task, _during="", _exact=None, _spoken=False: (app.agent.show("a step"), time.sleep(0.3), during.append(app.card_high > 0),
                                                          Outcome(status, answer))[-1]
                 app.ui.put(lambda: submit(text))
                 end = time.perf_counter() + 5

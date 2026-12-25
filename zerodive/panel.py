@@ -40,7 +40,7 @@ class Panel:
         self.field = tk.Entry(self.head, bg=PLATE, fg=INK, insertbackground=INK, relief="flat", bd=0, highlightthickness=0, font=("Segoe UI", -px(14)))
         self.field.bind("<KeyRelease>", self._typed)
         self.field.bind("<Return>", self._entered)
-        app.card.bind("<Escape>", lambda _e: self.shown and self.back())
+        app.card.bind("<Escape>", self._escaped)
         app.card.bind("<MouseWheel>", self._wheel)
         self.fonts = {name: tkfont.Font(root=app.root, family=family, size=-px(size)) for name, family, size in
                       (("text", "Segoe UI", 14), ("bold", "Segoe UI Semibold", 14), ("small", "Segoe UI", 12), ("icon", ICONS, 12))}
@@ -50,10 +50,11 @@ class Panel:
         self.close() if self.shown else self.open()
 
     def open(self) -> None:
-        self.shown, self.focused = True, False
-        self.app.text.pack_forget()
-        self.frame.pack(fill="both", expand=True)
+        self.shown, self.focused = True, False       # from now on a running task waits
+        self.app._show_part()
         self.main()
+        self.app._reachable()
+        self.app._show_status()
         self.app.card.focus_force()
         model = self.app.model
         if model and model.levels is None and not self.trying:      # OpenRouter knows the efforts of each model
@@ -62,12 +63,19 @@ class Panel:
     def close(self) -> None:
         if not self.shown:
             return
+        self.app._give_back()               # before the task goes on
         self.shown, self.page = False, ""
         self.turn += 1
         self.field.delete(0, "end")
-        self.frame.pack_forget()
-        self.app.text.pack(side="top", fill="both", expand=True)
-        self.app._fit()
+        self.app._show_part()
+        self.app._reachable()
+        self.app._settings_closed()
+
+    def _escaped(self, _event) -> None:
+        if self.shown:
+            if self.app.agent:
+                self.app.agent.hands.ignore_esc()      # it must not stop the task as well
+            self.back()
 
     def back(self) -> None:
         if self.page == "main":

@@ -252,7 +252,8 @@ class Runner:
                 result = Result("fail", str(e))
             break
         result.proves = result.proves or result.status == "ok" and action.verb in ("open", "close", "focus", "minimize", "maximize", "hover")
-        self._front_pid = win32.pid_of(win32.foreground()) if win32.foreground() else 0
+        front = win32.pid_of(win32.foreground()) if win32.foreground() else 0
+        self._front_pid = 0 if front in win32.OWN_PIDS else front        # the user may have opened our settings meanwhile
         result.ms = (time.perf_counter() - start) * 1000
         return result
 

@@ -5,6 +5,7 @@ python bench/panel_test.py [folder for pictures of each page]
 import ctypes
 import dataclasses
 import json
+import subprocess
 import sys
 import tempfile
 import threading
@@ -15,6 +16,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from zerodive import app as app_module  # noqa: E402
 from zerodive import models, win32  # noqa: E402
+from zerodive.agent import Outcome  # noqa: E402
+from zerodive.hands import Hands  # noqa: E402
 
 asked: list[dict] = []
 heard: list[bytes] = []
@@ -86,7 +89,7 @@ def main() -> int:
     user, start, checks = win32.user32, win32.cursor(), []
     app_module.SETTINGS.write_text('{"place": [420, 420]}')      # not on top of a ZeroDive that the person has open
     app = app_module.App(models.Model("openrouter:deepseek/deepseek-v4.1-flash-1214"), voice=False)
-    panel = app.panel
+    panel, user_hands = app.panel, Hands(watch_user=False)      # the user, not ZeroDive, uses the card
 
     def check(name, good, extra=""):
         checks.append(bool(good))
@@ -130,10 +133,12 @@ def main() -> int:
             ImageGrab.grab((app.x - round(30 * u), app.y - round(10 * u), app.x + app.wide + round(30 * u), app.y + round(500 * u)), all_screens=True).save(pictures / f"{name}.png")
 
     def typing(text):
-        app.agent.hands._stop.clear()
-        app.agent.hands.type(text, slow=True)
+        user_hands._stop.clear()
+        user_hands.type(text, slow=True)
         time.sleep(0.25)
     saved = lambda: json.loads(app_module.SETTINGS.read_text())["brain"]
+
+    other = []
 
     def drive():
         try:
@@ -209,7 +214,7 @@ def main() -> int:
             picture("11-ear-providers")
             click("p-mistral")
             check("Mistral asks for a key", panel.page == "key" and "Mistral" in words(panel.head))
-            app.agent.hands.press("esc")
+            user_hands.press("esc")
             time.sleep(0.3)
             check("back leads to those providers", panel.page == "providers" and "DeepSeek" not in words())
             check("this PC can do it without a key", {"This PC", "No key needed"} <= set(words()), words())
@@ -225,7 +230,7 @@ def main() -> int:
             app.ui.put(app.toggle_chat)
             right_click()
             typing("")
-            app.agent.hands.press("esc")
+            user_hands.press("esc")
             time.sleep(0.3)
             check("Esc closes it", not panel.shown)
             l, t, r, b = win32.monitor_rect(app.x, app.y)
@@ -234,15 +239,84 @@ def main() -> int:
             right_click()
             check("with the bar at the bottom, the card opens above it", panel.shown and app.card_top + app.card_high <= app.y and app.card_top >= t)
             check("and works there", (click("model"), panel.page == "models")[1])
-            app.ui.put(lambda: app.submit("Hello"))
-            app.agent.run = lambda *_a, **_k: (time.sleep(0.5), app_module.wants_answer and __import__("zerodive.agent", fromlist=["Outcome"]).Outcome("done", "Hi."))[1]
-            check("a task closes it", wait(lambda: not panel.shown))
+            app.ui.put(app._go_home)
+            time.sleep(0.3)
+            code = f"import tkinter as t; r=t.Tk(); r.title('ZeroDive test other'); r.geometry('700x640+{max(0, app.x - 150)}+{app.y}'); r.after(200, r.focus_force); r.mainloop()"
+            other.append(subprocess.Popen([sys.executable, "-c", "import ctypes; ctypes.windll.user32.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4)); " + code]))
+            wait(lambda: any(w.title == "ZeroDive test other" for w in win32.windows()), 10)
+            win32.activate(next(w.hwnd for w in win32.windows() if w.title == "ZeroDive test other"))
+            app.ui.put(app._stack)
+            time.sleep(0.5)
+            if not panel.shown:
+                right_click()
+            hands, worked = app.agent.hands, []
+
+            def task(*_a, **_k):
+                """Like the agent: it only acts when the user has let go."""
+                hands.arm()
+                try:
+                    for n in range(40):
+                        hands.give_way()
+                        worked.append(time.perf_counter())
+                        hands.sleep(0.05)
+                    return Outcome("done", "It is 564.")
+                except Exception as e:  # noqa: BLE001
+                    return Outcome("stopped", str(e))
+                finally:
+                    hands.disarm()
+            app.ui.put(app.toggle_subtitles)         # on again, so that the answer shows
+            app.agent.run, n = task, len(app.results)
+            app.ui.put(lambda: app.submit("What is 47 times 12?"))
+            time.sleep(0.8)
+            check("a new task does not close it, and waits", panel.shown and app.busy and not worked)
+            press(app.x - 60, app.y + 300)       # a click in the other window
+            check("a click elsewhere closes it, and the task goes on", not panel.shown and wait(lambda: worked, 8))
+            right_click()
+            seen = len(worked)
+            check("a right-click opens it during a task", app.busy and panel.shown and "Transcription" in words(), words())
+            picture("13-during-a-task")
+            click("ears-provider")
+            check("and it can be used", panel.page == "providers" and "This PC" in words(), words())
+            time.sleep(1.2)
+            check("the task stands still meanwhile", len(worked) == seen and app.busy, f"{seen} -> {len(worked)}")
+            for _ in range(2):           # Esc from the user: back, then close
+                user.keybd_event(0x1B, 0, 0, 0)
+                time.sleep(0.4)
+                user.keybd_event(0x1B, 0, 2, 0)
+                time.sleep(0.3)
+            check("Esc closes it without stopping the task", not panel.shown and app.busy and not hands.stopped)
+            check("the program in front has the keyboard again", win32.pid_of(win32.foreground()) not in win32.OWN_PIDS)
+            check("and the task is finished", wait(lambda: len(app.results) > n, 12) and app.results[-1].status == "done", app.results[-1:])
+            check("the answer is shown", wait(lambda: app.card_high > 0))
+            right_click()
+            check("a right-click opens it over an answer", panel.shown and "Transcription" in words())
+            right_click()
+            x, y = app.card.winfo_rootx() + 60, app.card.winfo_rooty() + 14
+            check("the answer comes back after it", not panel.shown and app.card_high > 0)
+            press(x, y, right=True)
+            check("a right-click on the answer opens it too", panel.shown)
+            right_click()
+            got = []
+            asking = threading.Thread(target=lambda: got.append(app._confirm('ZeroDive wants to click "Send"\nin "Mail"\n\nAllow it?')))
+            asking.start()
+            time.sleep(0.5)
+            right_click()
+            left = app.permit_until - time.perf_counter()
+            time.sleep(1)
+            check("it opens over a question, whose time stands still", panel.shown and app.waiting == "confirm" and abs(app.permit_until - time.perf_counter() - left) < 0.3)
+            right_click()
+            check("the question comes back", not panel.shown and app.permit.winfo_ismapped() and not got)
+            click("button1", app.permit)
+            asking.join(3)
+            check("and can be answered", got == [True], got)
             models.CHOICE.clear()
             models.load_choice(app_module.SETTINGS)
             again = models.Model()
             check("the choice is still there after a restart", (again.spec, again.effort) == (app.model.spec, app.model.effort) and again.provider == "groq")
         finally:
             user.mouse_event(4, 0, 0, 0, 0)
+            for x in other:
+                subprocess.run(["taskkill", "/F", "/T", "/PID", str(x.pid)], capture_output=True)
             app.ui.put(app.quit)
 
     driver = threading.Thread(target=drive, daemon=True)
@@ -251,7 +325,7 @@ def main() -> int:
     driver.join(5)
     user.SetCursorPos(*start)
     print(f"TOTAL {sum(checks)}/{len(checks)}")
-    return 0 if len(checks) == 35 and all(checks) else 1
+    return 0 if len(checks) == 51 and all(checks) else 1
 
 
 if __name__ == "__main__":
