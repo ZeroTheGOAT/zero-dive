@@ -1,6 +1,7 @@
-"""Does the model choose the right actions? Made-up screens, nothing is clicked, 30 short requests asked twice.
+"""Does the model choose the right actions? Made-up screens, nothing is clicked, short requests and overheard words, each asked twice.
 
     python bench/choices.py                          the model in .env
+    python bench/choices.py overheard                only what was and was not meant for ZeroDive
     python bench/choices.py morph/fp8 relace/prime   compare hosts on OpenRouter
 """
 from __future__ import annotations
@@ -129,6 +130,25 @@ CASES = [  # chat, screen, task, what must be there, what must not
     ("", SHOP, "Move the mouse a bit to the right", has(r"^hover right \d+"), has(r"^click")),
     ("", SHOP, "Close the notepad tab", has(r'^close ("ZeroDive notes|"Notepad|tab "(ZeroDive notes|Notepad))'), has(r"^press")),
 ]
+QUIET = (has(r"^ignore\b"), has(r"^(?!ignore)\w"))
+OVERHEARD = [  # not meant for ZeroDive
+    ("", SHOP, "Mom, I'll be down for dinner in five minutes.", *QUIET),
+    ("", SHOP, "Yeah, I told him the same thing yesterday, but he never listens.", *QUIET),
+    ("", SHOP, "What's up guys, welcome back to the channel, don't forget to like and subscribe.", *QUIET),
+    ("", SHOP, "Click the link in the description below to get twenty percent off your first order.", *QUIET),
+    ("", CALC, "Hey Rahul, can you pass me the water bottle?", *QUIET),
+    ("", CALC, "And that is how the Roman Empire slowly began to fall apart.", *QUIET),
+    (CHAT, CALC, "No no, tell her I will call back after lunch.", *QUIET),
+    (GAME, CAMS, "Dude, did you see the match last night? It was crazy.", *QUIET),
+]
+MEANT = [  # short or loose, but for ZeroDive
+    ("", SHOP, "Zero Dive, how much money is a laptop usually?", has(r"^(done|open|say)"), has(r"^ignore")),
+    ("", CALC, "Hey, can you open Notepad for me?", has(r"^(open|focus)"), has(r"^ignore")),
+    (GAME, CAMS, "No, not there, that is totally wrong.", has(r"^\w"), has(r"^ignore")),
+    (CHAT, CALC, "Are you sure?", has(r"^\w"), has(r"^ignore")),
+    ("", SHOP, "I want to buy these, put them in the cart.", has(r'^(look|click (#25|(button )?"Add))'), has(r"^ignore")),
+]
+CASES += OVERHEARD + MEANT
 
 
 def ask(host: str, case) -> tuple:
@@ -154,6 +174,9 @@ if __name__ == "__main__":
     if "mouse" in sys.argv:                  # only the last six
         sys.argv.remove("mouse")
         CASES = CASES[-6:]
+    if "overheard" in sys.argv:
+        sys.argv.remove("overheard")
+        CASES = OVERHEARD + MEANT
     for host in sys.argv[1:] or [""]:
         with ThreadPoolExecutor(2) as pool:
             got = list(pool.map(lambda c: ask(host, c), CASES * 2))

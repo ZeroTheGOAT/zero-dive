@@ -5,7 +5,7 @@ import re
 from dataclasses import dataclass, field
 
 VERBS = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "turn", "hover", "wait",
-         "expect", "mark", "draw", "write", "erase", "look", "goal", "say", "ask", "done"}
+         "expect", "mark", "draw", "write", "erase", "look", "goal", "say", "ask", "ignore", "done"}
 ALIASES = {"dblclick": "doubleclick", "double_click": "doubleclick", "right_click": "rightclick", "key": "press",
            "hotkey": "press", "launch": "open", "activate": "focus", "screenshot": "look", "answer": "done",
            "finish": "done", "point": "mark", "sketch": "draw", "clear": "erase", "minimise": "minimize", "maximise": "maximize", "quit": "close",
@@ -60,6 +60,7 @@ class Action:
     colour: str = ""
     size: float = 1.0
     points: tuple = field(default=())
+    more: tuple = field(default=())      # further targets, for one click on each
 
 
 def place_named(words: str) -> str:
@@ -189,7 +190,7 @@ def parse(line: str) -> Action | None:
         words = str(tokens[0][1]) if tokens and tokens[0][0] == "str" else rest.strip().strip('"')
         words = re.sub(r"^window\s+", "", words)
         return Action(verb, text="" if words.lower() in ("it", "this", "that", "window", "this window") else words, raw=raw)
-    if verb in ("look", "erase"):
+    if verb in ("look", "erase", "ignore"):
         return Action(verb, raw=raw)
     if verb == "hover":                      # hover taskbar | hover bottom left | hover left 200 | hover #4 slowly
         slow = 1 if any(t[0] == "word" and t[1].lower() in ("slow", "slowly") for t in tokens) else 0
@@ -203,7 +204,10 @@ def parse(line: str) -> Action | None:
             return Action(verb, target=Target(name=place, role="place"), amount=slow, raw=raw)
         return Action(verb, target=_target(tokens, verb), amount=slow, raw=raw)
     if verb in ("click", "doubleclick", "rightclick"):
-        return Action(verb, target=_target(tokens, verb), raw=raw)
+        first = _target(tokens, verb)
+        rest_ids = [t for t in tokens if t[0] != "word"]
+        many = verb == "click" and first.id is not None and rest_ids and all(t[0] == "id" for t in rest_ids)     # click #7 #4 #9
+        return Action(verb, target=first, more=tuple(Target(id=t[1]) for t in rest_ids) if many else (), raw=raw)
     if verb == "type":
         strings = [i for i, t in enumerate(tokens) if t[0] == "str"]
         if not strings:

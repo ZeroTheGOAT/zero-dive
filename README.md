@@ -5,7 +5,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-0078D4" alt="Windows">
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13">
-  <img src="https://img.shields.io/badge/unit_tests-245%2F245-2ea44f" alt="245 of 245 unit tests pass">
+  <img src="https://img.shields.io/badge/unit_tests-256%2F256-2ea44f" alt="256 of 256 unit tests pass">
   <img src="https://img.shields.io/badge/OpenDive_tasks-56%2F56-2ea44f" alt="56 of 56 OpenDive tasks in the latest run">
 </p>
 
@@ -34,6 +34,7 @@ The screenshots show the real app working in real programs, with DeepSeek V4.1 F
 - **Does the task.** Opens apps, clicks, types, fills in forms, and handles windows and tabs, by voice or by typing.
 - **Shows you instead.** Circles the button, draws arrows, underlines and writes on the screen, without pressing anything.
 - **Checks itself.** Each step is checked, and "done" needs a passed check or a fresh look at the screen.
+- **Ignores what is not for it.** Talk to someone else or play a video, and the AI leaves it alone and goes on with its task.
 - **Gives way to you.** Touch the mouse and it lets go, then carries on when you stop.
 - **Remembers the goal.** "Faster" or "not there, further north" continues the same task.
 - **Works with your model.** DeepSeek, OpenRouter, OpenAI, Anthropic, Google Gemini, Moonshot, Fireworks, Groq, Ollama, LM Studio, or any other OpenAI-compatible address.
@@ -79,7 +80,7 @@ Measured on one Windows PC on 24 December 2026; the unit tests ran again on 25 D
 
 | Test | Result |
 |---|---|
-| Unit tests | 245/245 |
+| Unit tests | 256/256 |
 | [OpenDive](https://github.com/elreco/opendive)'s 56 published desktop tasks, real model | 55/56, then 56/56; median 4.8 s |
 | [Opensky](https://github.com/saadkamal/opensky/blob/main/docs/desktop-benchmarks.md)'s 23 everyday tasks, real model | 17/22, then after fixes 20/23 and 19/23 |
 | Clicking 100 web buttons by name | 100/100 |

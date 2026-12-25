@@ -17,7 +17,7 @@ import tkinter as tk
 from PIL import Image, ImageDraw, ImageTk
 
 from . import ink, win32
-from .agent import NEW_CHAT_ASKED, NEW_WORDS, NO_REQUEST, Agent, simple_command, wants_answer
+from .agent import NEW_CHAT_ASKED, NEW_WORDS, NO_REQUEST, NOT_MEANT, Agent, simple_command, wants_answer
 from .allow import ALWAYS
 from .eyes import Eyes
 from .hands import Hands
@@ -692,9 +692,23 @@ class App:
         if correction:
             # A correction, or the rest of the wish: the running task ends, and the new one knows about it.
             self.agent.hands.stop(NEW_WORDS)
-            self.jobs.put((text, self.doing))
+            self.jobs.put((text, self.doing, None, spoken))
         else:
-            self.jobs.put((text, ""))              # "open Notepad" can wait until the running task is done
+            self.jobs.put((text, "", None, spoken))              # "open Notepad" can wait until the running task is done
+
+    def _ignored(self, going_on: str) -> None:            # from the agent's thread
+        """The last words were not meant for ZeroDive: take them off the card as well."""
+        if going_on:
+            self.doing = going_on
+
+        def forget():
+            last = max((i for i, (kind, _) in enumerate(self.said) if kind == "you"), default=None)
+            if last is not None:
+                del self.said[last]
+            if not self.opened:
+                self.show_until = 0
+            self._fill()
+        self.ui.put(forget)
 
     def new_chat(self) -> None:
         """Stop what is running, and forget the chat, the goal and the screenshots."""
@@ -826,6 +840,7 @@ class App:
                            show=lambda s: self.ui.put(lambda: self._add("step", s, None)), say=self._tell)
         self.agent.hands.aside, self.agent.hands.on_bar = self._aside, self._on_bar
         self.agent.hands.on_pause = self._pause
+        self.agent.on_ignore = self._ignored
         self.overlay, self.eyes = overlay, eyes
         if self.model:
             self.model.warm()
@@ -857,7 +872,7 @@ class App:
                 return
             self._run(*task)
 
-    def _run(self, task: str, during: str = "", sentence=None) -> None:
+    def _run(self, task: str, during: str = "", sentence=None, spoken: bool = False) -> None:
         self.doing = f"{during} ... {task}"[-600:] if during else task
         def begin():
             self.panel.close()
@@ -871,7 +886,7 @@ class App:
             if behind:
                 win32.activate(behind)
         try:
-            out = self.agent.run(task, during, (lambda: self._exact(sentence)) if sentence else None)
+            out = self.agent.run(task, during, (lambda: self._exact(sentence)) if sentence else None, spoken)
         except Exception as e:  # noqa: BLE001 - keep the window alive, and say what went wrong
             from .agent import Outcome
             self.agent.hands.disarm()
@@ -882,7 +897,7 @@ class App:
         def end():
             self.busy = False
             self._reachable(True)
-            replaced = out.answer in (NEW_WORDS, NEW_CHAT_ASKED, NO_REQUEST)
+            replaced = out.answer in (NEW_WORDS, NEW_CHAT_ASKED, NO_REQUEST, NOT_MEANT)
             good = out.status == "done"
             words = out.answer or ("Done." if good else out.status)
             if not good:

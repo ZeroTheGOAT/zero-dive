@@ -19,5 +19,6 @@
 - Tested only at 125% scaling on one screen.
 - It cannot control programs running as administrator.
 - Voice is English only and has not been tested with real people, accents or a noisy room. Anyone near the microphone can give it commands while it is on.
+- While the microphone is on, everything it hears is written down by the transcription service and goes to the AI model, which decides whether it was meant for ZeroDive. That can go wrong now and then. Turn the microphone off for private conversations.
 - It keeps listening while it speaks, and goes quiet when you talk over it. Loud speakers can still drown you out; headphones or the speaker button avoid that.
 

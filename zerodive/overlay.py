@@ -90,6 +90,7 @@ def edge_point(box: Rect, toward: tuple[float, float]) -> tuple[float, float]:
 
 class _Painter:
     PEN = 900                            # pen speed: milliseconds for 1000 pixels, within the limits below
+    TRAIL, WISP = 0.16, 82               # the wisp behind the pointer: seconds until it is gone, and its length
 
     def __init__(self):
         self.canvas = ink.Canvas(*win32.virtual_screen())
@@ -97,6 +98,7 @@ class _Painter:
         self.items: list[Drawing] = []
         self.born: dict[int, float] = {}
         self.ripple: tuple | None = None
+        self.trail: list[tuple] = []     # where ZeroDive moved the pointer: x, y, when
         self.shown = False
         self.moving = False              # an animation is going on
 
@@ -130,6 +132,31 @@ class _Painter:
                 tip = (tip[0] + (centre[0] - tip[0]) / gone * 5 * u, tip[1] + (centre[1] - tip[1]) / gone * 5 * u)
                 lines = lines + ink.arrow(edge_point(plate, tip), tip, u, 0.2 if d.id % 2 else -0.2)
         return lines, words, size, plate
+
+    def _venom(self, now: float) -> None:
+        """A faint dark wisp right behind the pointer. It draws in as soon as the pointer rests."""
+        self.trail = [p for p in self.trail if now - p[2] < self.TRAIL]
+        if not self.trail:
+            return
+        u, (x, y, t) = self.unit, self.trail[-1]
+        whole = left = self.WISP * u * (1 - (now - t) / self.TRAIL)
+        wisp = [(x, y)]                          # from the pointer backwards
+        for x0, y0, t0 in reversed(self.trail[:-1]):
+            long = math.dist((x0, y0), (x, y))
+            if t - t0 > 0.12 or left <= 0:       # it stood still in between, or this is long enough
+                break
+            steps = max(1, math.ceil(long / (5 * u)))
+            for n in range(1, steps + 1):
+                gone = whole - left + long * n / steps
+                if not long or gone > whole:
+                    break
+                sway = math.sin(gone / (12 * u)) * 2.4 * u * gone / whole
+                wisp.append((x + (x0 - x) * n / steps - (y0 - y) / long * sway, y + (y0 - y) * n / steps + (x0 - x) / long * sway))
+            left -= long
+            x, y, t = x0, y0, t0
+        # Whole lines on top of each other, each shorter and wider: thin and faint at the end, without seams.
+        for share, wide, colour, alpha in ((1, 4.8, 0x4F8A45, 26), (1, 1.8, 0x0B0D0C, 50), (0.75, 3, 0x0B0D0C, 45), (0.5, 4.2, 0x0B0D0C, 45), (0.28, 5.4, 0x0B0D0C, 45)):
+            self.canvas.line(wisp[:max(2, round(len(wisp) * share))], colour, wide * u, alpha)
 
     def draw(self) -> None:
         c, u, now = self.canvas, self.unit, time.perf_counter()
@@ -169,6 +196,9 @@ class _Painter:
                     c.words(words, plate[0] + m, plate[1] + round(0.6 * m), size, plate[2] - plate[0], 0xFFFFFF, fade)
             if spent < 170:
                 self.moving = True
+        if self.trail:
+            self._venom(now)
+            self.moving = True               # once more after the last of it, to wipe the screen
         if self.ripple:
             x, y, begun = self.ripple
             k = (now - begun) / 0.42
@@ -179,7 +209,7 @@ class _Painter:
                 ring = [(x + r * math.cos(i / 32 * math.tau), y + r * math.sin(i / 32 * math.tau)) for i in range(33)]
                 c.ink(ring, ink.COLOURS["blue"], 3 * u, 1 - k)
                 self.moving = True
-        wanted = bool(self.items or self.ripple)
+        wanted = bool(self.items or self.ripple or self.trail)
         if wanted or self.shown:
             c.show()
         if wanted != self.shown:
@@ -193,6 +223,8 @@ class _Painter:
                 self.shown = True
             self.items = value
             self.born = {k: v for k, v in self.born.items() if any(d.id == k for d in value)}
+        elif kind == "trail":
+            self.trail.append((*value, time.perf_counter()))
         elif kind == "flash":
             self.ripple = ((value[0] + value[2]) / 2, (value[1] + value[3]) / 2, time.perf_counter())
 
@@ -249,6 +281,10 @@ class Overlay:
         if items != self._last:
             self._last = items
             self._send("marks", items)
+
+    def trail(self, x: int, y: int) -> None:
+        """ZeroDive has just moved the pointer there."""
+        self._send("trail", (x, y))
 
     def flash(self, rect: Rect) -> None:
         self._send("flash", rect)

@@ -309,7 +309,7 @@ class Panel:
         self._begin("models")
         head = self._title(TITLES[provider], key=provider not in LOCAL)
         self.head_high = self._input(head, "Search models") + self.px(6)
-        if (self.ears, provider) in self.offers:
+        if len(self.offers.get((self.ears, provider), [])) > 1:      # a single one may be a limit of the key, lifted meanwhile
             self._list()
             return
         self._say("Getting the list of models\u2026")
@@ -357,6 +357,10 @@ class Panel:
             under = o.price if self.ears else " \u00b7 ".join(x for x in (o.price and (o.price if o.price == "Free" else o.price + " per million tokens"), "" if o.vision else "no pictures") if x)
             y = self._row(c, y, f"m-{n}", o.title, lambda o=o: self.choose(o), under=under or (o.id if o.id != o.title else ""),
                           mark=TICK if f"{self.provider}:{o.id}" == now else "")
+        if self.provider == "openrouter" and len(self.offers.get((self.ears, self.provider), [])) == 1:
+            item = c.create_text(self.px(14), y + self.px(6), anchor="nw", width=self.wide - self.px(28), font=self.fonts["small"], fill=FAINT,
+                                 text="Your OpenRouter key allows only this one. To see more, change what the key may use on openrouter.ai, or add another key at the top right.")
+            y = c.bbox(item)[3] + self.px(8)
         exact = self.field.get().strip()
         if exact and not found:
             y = self._row(c, y, "typed", f"Use \u201c{exact}\u201d", lambda: self.choose(Offer(exact, exact.rpartition("/")[2])), under="Not in the list. It must be the exact name.")

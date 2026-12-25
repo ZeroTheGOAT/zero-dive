@@ -205,6 +205,8 @@ class Runner:
 
     def __init__(self, eyes: Eyes, hands: Hands, confirm=None, log=None, overlay: Overlay | None = None):
         self.overlay = overlay
+        if overlay:
+            hands.on_move = overlay.trail
         self.locate = None               # asks the model where something is in the picture of the window
         self.task = ""                   # what the user asked, to catch mix-ups
         self.hurry = False               # a clock is running in a game, so long waits lose it
@@ -849,7 +851,52 @@ class Runner:
             self.overlay.flash(control.rect if control else (x - 18, y - 18, x + 18, y + 18))
 
     def do_click(self, a: Action) -> Result:
+        if a.more:
+            return self._click_each(a)
         return self._click(a)
+
+    def _click_each(self, a: Action) -> Result:
+        """Several clicks in a row. Every place is taken down before the first click, because a game may hide the rest after it."""
+        self._ready()
+        self._last_click = None
+        found = [self.find(t) for t in (a.target, *a.more)]
+        things, scene = [c for c, _ in found], found[-1][1]
+        for c in things:
+            self._guard("click", c.name)
+        spots = [self._clickable(c, scene) for c in things]
+        home = scene.window.rect if scene.window else None
+        reacted, result = 0, Result("fail")
+        for n, (c, (x, y)) in enumerate(zip(things, spots)):
+            near = (x - 24, y - 24, x + 24, y + 24)
+            while True:                          # the user may only be moving the mouse: wait, then click this same one
+                sent = self.hands.sent
+                try:
+                    self._ready()
+                    if scene.window and win32.frame_rect(scene.window.hwnd) != home:
+                        raise Miss(f"the window moved after {n} of {len(things)} clicks")
+                    self._flash(c, x, y)
+                    self.hands.glide(x, y, 0.08)
+                    self.hands.sleep(0.02)
+                    if n == len(things) - 1:
+                        now = self.eyes.scene()
+                        result = self._react(now, self._picture(now, (x, y)), lambda: self.hands.click(x, y))
+                        break
+                    was = self.eyes.screen.crop(near)[0].astype("int16")
+                    self.hands.click(x, y)
+                    end, changed = time.perf_counter() + 0.4, False
+                    while not changed and time.perf_counter() < end:
+                        self.hands.sleep(0.01)
+                        changed = changed_fraction(was, self.eyes.screen.crop(near)[0].astype("int16")) > 0.02
+                    if changed:
+                        reacted += 1
+                    elif reacted == n and n > 1:
+                        return Result("fail", f'"{c.name}" did not react, though the {n} before it did. Look at the screen before you go on')
+                    break
+                except Interrupted:
+                    if self.hands.meddled or self.hands.sent != sent:
+                        raise
+        what = f"clicked {len(things)} one after the other"
+        return Result("weak" if result.status == "fail" and reacted else result.status, f"{what}; {result.note}")
 
     def do_hover(self, a: Action) -> Result:
         """Only move the mouse there."""

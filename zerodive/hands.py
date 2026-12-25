@@ -91,6 +91,7 @@ class Hands:
         self.sent = 0                    # clicks and keys sent so far; moving the mouse alone does not count
         self.waited = 0.0                # seconds spent waiting for the user to let go
         self.on_pause = lambda paused: None
+        self.on_move = lambda x, y: None  # ZeroDive moved the pointer, not the user
         self._known = win32.cursor()     # where the pointer is as far as ZeroDive knows; anywhere else, the user moved it
         self._drift, self._drift_at = 0, 0.0
         self._until = 0.0                # the mouse is the user's until then
@@ -292,6 +293,8 @@ class Hands:
                         break
                     time.sleep(0.001)
                 self._known = now if near or now == was else (x, y)      # not moved at all: Windows refused it
+                if near:
+                    self.on_move(x, y)
         self._yield()
 
     def _move(self, x: int, y: int) -> None:
@@ -381,6 +384,7 @@ class Hands:
                     x, y = x1 + (x2 - x1) * i // steps, y1 + (y2 - y1) * i // steps
                     self._pin(x, y)
                     self._send(self._at(x, y))
+                    self.on_move(x, y)
                     self.sleep(0.01)
                 self.sleep(0.04)
                 end = self._at(x2, y2)
