@@ -634,7 +634,7 @@ def hotkey(pressed, shifted, taken) -> None:
     """Calls pressed() at every Control+Option+G and shifted() with Shift as well, and does not return."""
     wanted = Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskAlternate
     shift = Quartz.kCGEventFlagMaskShift
-    state, was = Quartz.kCGEventSourceStateHIDSystemState, False
+    state, was = Quartz.kCGEventSourceStateCombinedSessionState, False      # as for Esc; on some Macs the other state misses keys
     while True:
         time.sleep(0.015)                # a quick press is down for only 50 ms
         flags = Quartz.CGEventSourceFlagsState(state) & (wanted | shift | Quartz.kCGEventFlagMaskCommand)

@@ -112,7 +112,7 @@ def control() -> None:
         scene = runner.look()
         check("the text can be read", any(c.role == "document" and "first" in c.value for c in scene.controls), names(scene))
         check("the menu bar is on the list", any(c.role == "menuitem" and c.name == "Format" for c in scene.controls), names(scene))
-        do("press cmd+a")
+        do("press cmd+a", ("ok", "weak"))        # no control tells of a selection; the next checks show whether it was there
         do(r'type "Hello Mac, 5 < 6 & \"quotes\" नमस्ते 日本 🙂"')
         value = next((c.value for c in eyes.scene(2).controls if c.role == "document"), "")
         check("exactly this was typed", value.strip() == 'Hello Mac, 5 < 6 & "quotes" नमस्ते 日本 🙂', repr(value))
@@ -372,12 +372,17 @@ def bar() -> None:
 
     @part
     def bar_shortcut():
+        import Quartz
         presses = []
         app.toggle_mic = lambda: presses.append(1)
         for up in (False, True):
             for name in ("ctrl", "option", "g") if not up else ("g", "option", "ctrl"):
                 keys.post(keys.key(keys.KEYS[name], up=up))
                 time.sleep(0.1)
+                if name == "g" and not up:
+                    for kind in ("CombinedSessionState", "HIDSystemState"):
+                        state = getattr(Quartz, "kCGEventSourceState" + kind)
+                        print("    ", kind, hex(Quartz.CGEventSourceFlagsState(state)), Quartz.CGEventSourceKeyState(state, 5))
         check("Control+Option+G switches the microphone", until(lambda: presses == [1], 1), presses)
 
     @part
