@@ -98,25 +98,22 @@ def make(monkeypatch):
     return build
 
 
-def test_a_goal_brings_pictures_and_done_is_checked_once(make):
+def test_a_goal_looks_when_asked_and_done_is_checked_once(make):
     a = make('goal "win the game"\nclick "Button 1"\nlook\n', 'done "Tell me the city."\n', 'click "Button 2"\nlook\n', 'done "x"\n', 'done "Won."\n')
     out = a.run("play the game")
     assert (out.status, out.answer, out.calls) == ("done", "Won.", 5)
-    assert [seen for _, seen, _ in a.model.asked] == [True] * 5
+    assert [seen for _, seen, _ in a.model.asked] == [False, True, False, True, False]
     assert "win the game" in a.model.asked[2][0] and "decide what is yours" in a.model.asked[2][0]
     assert a.goal_state.startswith("finished")
 
 
-def test_an_ordinary_step_sees_only_the_screen_now(make, monkeypatch):
+def test_always_looks_at_every_step(make, monkeypatch):
+    monkeypatch.setattr(agent_module, "EVERY_STEP", True)
     a = make('click "Button 1"\ndone "a"\n', 'done "b"\n', 'look\n', 'done "c"\n')
     a.run("press button 1")
     a.run("and now?")
     a.run("what was it before?")
     assert [(seen, len(earlier)) for _, seen, earlier in a.model.asked] == [(True, 0), (True, 0), (True, 0), (True, 3)]
-    monkeypatch.setattr(agent_module, "EVERY_STEP", False)
-    b = make('done "a"\n')
-    b.run("what is this?")
-    assert not b.model.asked[0][1]
 
 
 def test_the_model_is_told_not_to_scroll(make):
@@ -152,13 +149,15 @@ def test_it_decides_by_itself_before_it_asks(make):
 
 
 def test_looking_after_acting_is_not_a_failure(make):
-    big = [control(1, "image", "Enlarged camera feed", (0, 0, 1200, 800))]
+    big = [control(1, "image", "Enlarged camera feed", (0, 0, 1200, 800)), control(2, "button", "Enlarge")]
     a = make(*['click "x"\nlook\n'] * 9, 'done "Seen."\n', controls=big)
     out = a.run("open the cameras")
-    assert out.status == "done" and all(seen for _, seen, _ in a.model.asked)
+    assert out.status == "done" and [seen for _, seen, _ in a.model.asked] == [False] + [True] * 9
+    assert "look does" in a.model.asked[0][0] and "look does" not in a.model.asked[1][0]
 
 
-def test_screenshots_are_remembered_and_a_new_chat_forgets_them(make):
+def test_screenshots_are_remembered_and_a_new_chat_forgets_them(make, monkeypatch):
+    monkeypatch.setattr(agent_module, "EVERY_STEP", True)
     big = [control(1, "image", "photo", (0, 0, 1200, 800))]
     a = make('done "a"\n', 'done "b"\n', *['click "x"\nlook\n'] * 12, 'done "c"\n', 'done "d"\n', controls=big)
     a.run("what is this?")
@@ -173,7 +172,8 @@ def test_screenshots_are_remembered_and_a_new_chat_forgets_them(make):
     assert a.model.asked[-1][2] == [] and "what is this?" not in a.model.asked[-1][0]
 
 
-def test_the_same_picture_is_kept_once(make):
+def test_the_same_picture_is_kept_once(make, monkeypatch):
+    monkeypatch.setattr(agent_module, "EVERY_STEP", True)
     a = make('done "a"\n', 'done "b"\n', controls=[control(1, "image", "photo", (0, 0, 1200, 800))])
     a.eyes.screen.still = True
     a.run("one")
@@ -182,6 +182,7 @@ def test_the_same_picture_is_kept_once(make):
 
 
 def test_no_code_writes_a_screenshot_to_disk(make, monkeypatch):
+    monkeypatch.setattr(agent_module, "EVERY_STEP", True)
     real, opened = io.open, []
     monkeypatch.setattr("builtins.open", lambda f, mode="r", *x, **k: (opened.append((f, mode)), real(f, mode, *x, **k))[1])
     a = make('done "a"\n', controls=[control(1, "image", "photo", (0, 0, 1200, 800))])

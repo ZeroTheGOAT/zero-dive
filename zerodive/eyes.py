@@ -8,6 +8,7 @@ from __future__ import annotations
 import base64
 import io
 import multiprocessing as mp
+import re
 import time
 from dataclasses import dataclass, field
 
@@ -70,9 +71,28 @@ class Scene:
         return win, frozenset(c.signature() for c in self.controls)
 
 
+# The buttons of the window itself. A Mac calls them "close button" and "full screen button".
+_FRAME = re.compile(r"(?:(?:minimi[sz]e|maximi[sz]e|restore|close|zoom|(?:enter |exit )?full ?screen)(?: button)?|system|help|context help)", re.I)
+_ADDRESS = re.compile(r"(?:[a-z][a-z0-9+.-]*:/|about:)", re.I)
+
+
+def tells_nothing(scene: Scene) -> bool:
+    """The system reports nothing inside this window: no button, no field, no words. Only a screenshot shows what is in it.
+    A small dialog with two buttons does tell enough. The window's own buttons and title and the menu bar of a Mac do not count."""
+    if not scene.readable:
+        return True
+    title = scene.window.title.strip() if scene.window else ""
+    for c in scene.controls:
+        if c.hwnd < 0 or _FRAME.fullmatch(c.name.strip()) or c.role == "document" and _ADDRESS.match(c.value):
+            continue                         # the last one is a web page: the page itself, not something on it
+        if c.role in ("edit", "document") or c.name and (c.role in ACTIONABLE or c.role == "text" and c.name.strip() != title):
+            return False
+    return True
+
+
 def hides(scene: Scene) -> bool:
-    """Does the window keep its controls to itself, as Blender and games do? Then only a picture shows what is in it."""
-    return not scene.readable or sum(c.role in ACTIONABLE and bool(c.name) for c in scene.controls) < 8
+    """Does the window keep most of its controls to itself, as Blender and games do? Then a name that is not on the list may still be in the picture."""
+    return tells_nothing(scene) or sum(c.role in ACTIONABLE and bool(c.name) for c in scene.controls) < 8
 
 
 def labels(controls: list[Control]) -> dict[int, str]:

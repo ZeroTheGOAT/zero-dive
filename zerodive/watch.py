@@ -2,7 +2,7 @@
 
 The model writes several lines at once, from the screen it saw. Before each line, and about four times a second during a wait,
 this PC compares the screen with what was there. Only when something unexpected is there, the rest of the plan is held back and
-the model gets one fresh picture. Nothing is sent for the watching itself.
+the model is asked again, with the new list of controls. Nothing is sent for the watching itself.
 """
 from __future__ import annotations
 

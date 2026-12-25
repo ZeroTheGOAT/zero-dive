@@ -139,7 +139,7 @@ def test_the_agent_stops_its_plan_and_looks(make):  # noqa: F811
     a.runner.watch.check = lambda action, inside=True: ups.pop(0) if ups else ""
     out = a.run("save it and go on")
     assert did == ['click "Save"'] and out.answer == "It says the disk is full."
-    assert "A window came up: Error" in a.model.asked[1][0] and a.model.asked[1][1]
+    assert "A window came up: Error" in a.model.asked[1][0] and not a.model.asked[1][1]      # its words are on the list, so no screenshot
 
 
 @pytest.mark.parametrize("name, yes", [("Upload finished", True), ("Upload not finished", False), ("Upload started", False)])

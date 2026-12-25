@@ -95,7 +95,7 @@ def test_after_the_question_the_model_gets_a_picture(make):  # noqa: F811
     a = make('close "Blender"\ndone "Closed."\n', 'click "Don\'t Save"\ndone "Closed without saving."\n')
     a.runner.run = lambda action: Result("fail", "it asks something", look=True) if action.verb == "close" else Result("ok", "that closed it", proves=True)
     assert a.run("close the thing and do not save").status == "done"
-    assert [seen for _, seen, _ in a.model.asked] == [True, True]
+    assert [seen for _, seen, _ in a.model.asked] == [False, True]
 
 
 def test_blind_steps_are_held_back_for_a_look(make):  # noqa: F811

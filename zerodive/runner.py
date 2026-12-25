@@ -41,6 +41,10 @@ class Miss(Exception):
     """The target could not be used."""
 
 
+class Unseen(Miss):
+    """A position on a screenshot, but none was taken. The next step brings one."""
+
+
 @dataclass
 class View:
     """How the image the model saw maps onto the screen."""
@@ -255,7 +259,7 @@ class Runner:
             except Surprise as e:
                 result = Result("fail", str(e), look=True)
             except (Miss, InputBlocked) as e:
-                result = Result("fail", str(e))
+                result = Result("fail", str(e), look=isinstance(e, Unseen))
             finally:
                 self.watch.typing_in = 0
             break
@@ -447,7 +451,7 @@ class Runner:
             return x, y, None, self.eyes.scene()
         if target.point:
             if not self.view:
-                raise Miss("no screenshot was shown, so x,y means nothing; use look first")
+                raise Unseen("no screenshot was shown, so x,y means nothing. Here is one")
             x, y = self.view.to_screen(*target.point)
             scene = self.eyes.scene()
             under = [c for c in scene.controls if c.role in ACTIONABLE and c.role != "document"
@@ -795,7 +799,7 @@ class Runner:
 
     def _spot(self, point: tuple[float, float]) -> tuple[int, int]:
         if not self.view:
-            raise Miss("no screenshot was shown, so x,y means nothing; use look first")
+            raise Unseen("no screenshot was shown, so x,y means nothing. Here is one")
         return self.view.to_screen(*point)
 
     def _area(self, target: Target) -> tuple[Control | None, desktop.Rect, Scene | None]:

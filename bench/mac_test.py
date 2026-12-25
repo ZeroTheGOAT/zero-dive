@@ -133,6 +133,56 @@ def control() -> None:
         check("saved with cmd+s", until(lambda: "Real Keys" in note.read_text(), 4), note.read_text()[:60])
 
     @part
+    def asks_first():
+        """The agent with a pretend model: macOS is asked what is there, and a screenshot is only the fallback."""
+        from zerodive.agent import Agent
+        from zerodive.eyes import tells_nothing
+        from zerodive.models import Timing
+
+        class Pretend:
+            vision, scale, swap, thinking, timing = True, "1000", False, False, Timing()
+
+            def __init__(self):
+                self.replies, self.seen, self.texts = [], [], []
+
+            def stream(self, system, text, image="", *_, **__):
+                self.seen.append(bool(image))
+                self.texts.append(text)
+                yield self.replies.pop(0)
+
+        model, taken, real = Pretend(), [], eyes.screen.jpeg
+        eyes.screen.jpeg = lambda *a, **k: taken.append(1) or real(*a, **k)
+        agent = Agent(model, eyes, hands, confirm=lambda text: True, show=lambda text: print("    ", text), overlay=overlay)
+
+        def say(words, *replies):
+            model.replies, model.seen, model.texts = list(replies), [], []
+            taken.clear()
+            out = agent.run(words)
+            return out, list(model.seen), len(taken)
+
+        try:
+            for app in ("TextEdit", "Calculator"):
+                do(f'open "{app}"')
+                scene = runner.look()
+                check(f"macOS tells what is in {app}", not tells_nothing(scene), names(scene))
+            eight = next((c.name for c in scene.controls if c.role == "button" and c.name.lower() in ("8", "eight")), "8")
+            press = f'click button "{eight}"\ndone "Pressed."\n'
+            out, seen, count = say("press the eight", press)
+            check("a command needs no screenshot", out.status == "done" and seen == [False] and not count, (out, seen, count))
+            check("the model gets the buttons as text", f'button "{eight}"' in model.texts[0], model.texts[0][:300])
+            out, seen, count = say("press the eight", press)
+            check("the same words again bring one", out.status == "done" and seen == [True] and count == 1, (out, seen, count))
+            out, seen, count = say("what is on the display?", 'done "Eighty-eight."\n')
+            check("the next command needs none again", seen == [False] and not count, (out, seen, count))
+            out, seen, count = say("that's wrong", 'done "Sorry."\n')
+            check("a complaint brings one", seen == [True] and count == 1, (out, seen, count))
+            out, seen, count = say("what do you see?", "look\n", 'done "A calculator."\n')
+            check("so does a look by the model", seen == [False, True] and count == 1, (out, seen, count))
+        finally:
+            eyes.screen.jpeg = real
+            hands.arm()
+
+    @part
     def windows():
         win = runner.window("textedit")
         if not check("the window is found by the name of its app", win):

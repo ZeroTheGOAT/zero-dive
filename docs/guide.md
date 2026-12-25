@@ -40,7 +40,7 @@ For nothing to leave your PC, choose Ollama or LM Studio as the provider and lea
 
 **To take something back:** say "undo that". It takes back every step of your last request: text it typed, boxes it ticked, windows it opened, closed, minimized or maximized. Say it again for the request before. Only things that are still as ZeroDive left them are changed. For other steps, such as a click on a button, the model uses the program's own undo. What was sent, paid or deleted for good cannot come back, and it tells you so. A closed program opens again, but what was not saved in it is gone.
 
-**When something comes up by itself** (an error, a question, an offer), ZeroDive notices it before its next step, stops there, reads it and deals with it, or asks you. It watches on this computer; only when something came up does the model get a new picture. Notifications in the corner of the screen do not interrupt it, and it does not watch while no task is running.
+**When something comes up by itself** (an error, a question, an offer), ZeroDive notices it before its next step, stops there, reads it and deals with it, or asks you. It watches on this computer; only when something came up is the model asked again, with what the new window says. Notifications in the corner of the screen do not interrupt it, and it does not watch while no task is running.
 
 **To stop it:** say "stop" or press Esc. "Okay, you can stop the test now" works too. Nothing you say waits in a line: new words interrupt the running task at once. If they do not replace that task, it goes on afterwards.
 

@@ -108,9 +108,9 @@ The OpenDive and Opensky tasks were also used to find and fix mistakes in ZeroDi
 
 ## How it works
 
-Skydive streams video so the model notices changes. ZeroDive lets the PC notice them instead, and sends a new picture with every step:
+Skydive streams video so the model notices changes. ZeroDive lets the PC notice them instead, and sends a picture only when the PC's own answer is not enough:
 
-1. Windows tells ZeroDive the name and exact position of each button and field. That goes to the model as text, together with a screenshot of the window. `ZERODIVE_VISION=needed` in `.env` sends the screenshot only when the list is poor, something failed, or the model asks.
+1. Windows tells ZeroDive the name and exact position of each button and field. That goes to the model as text, without a screenshot. A screenshot is only the fallback: when the app reports nothing, steps keep failing, the model asks to look, or you repeat a request or say it went wrong. The next request starts with the text again. `ZERODIVE_VISION=always` in `.env` sends one at every step.
 2. The model writes the whole plan in one reply, using names, even for buttons that are not on screen yet.
 3. Each line runs as soon as it is written. ZeroDive waits for the button, acts, and checks the result itself.
 4. The first failed line stops the plan, and the model gets the new screen and the reason.
@@ -119,7 +119,7 @@ Skydive streams video so the model notices changes. ZeroDive lets the PC notice 
 ## Safety and privacy
 
 - It asks before things like Send, Delete, Pay, Install or Submit, and before typing into a command window. It recognises these by words and app names, so it can miss some.
-- Names and contents of controls in the front window, titles of other open windows and a screenshot of the front window at every step go to the model provider you choose. Your speech goes to the transcription service you choose, or stays on your PC when you choose none.
+- Names and contents of controls in the front window, titles of other open windows and sometimes a screenshot of the front window go to the model provider you choose. Your speech goes to the transcription service you choose, or stays on your PC when you choose none.
 - Screenshots and sound are never saved on your PC. `logs/` does keep a text record of what you said and what it did.
 - Keys you add are kept in `.env` on your PC.
 

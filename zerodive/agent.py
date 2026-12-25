@@ -9,7 +9,7 @@ import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .eyes import ACTIONABLE, Eyes, Scene, changed_fraction, hides, labels, shrink
+from .eyes import ACTIONABLE, Eyes, Scene, changed_fraction, hides, labels, shrink, tells_nothing
 from .hands import Hands, Stopped
 from .models import CONFIG, COORDS, ROOT, Model, ModelError, lines
 from .runner import Denied, Runner, View
@@ -81,6 +81,7 @@ Rules:
 - A globe, map or board in a picture is worked with the mouse. Think which part of the world is in the middle now and which way your place lies from there: turn east 2 shows what lies further east, one step is about 40 degrees on a whole globe and less when zoomed in. Then look, and turn again until the place is in the middle. From the Atlantic to Japan is turn east 4. scroll up 5 x,y at the place zooms in there, scroll down 5 x,y zooms out. When the user tells you to move around, do it like this and not with a search field. A search field only moves the view, it chooses nothing: type "Haifa\\n", then look. To choose a place marked with a dot or pin, zoom in until single dots stand apart, then click orange dot 370,605 : the colour and the x,y close to it, and the nearest dot is hit exactly. Then look: many games want a second click on a button that has now appeared, such as Lock in or Confirm.
 - When a clock is running, each reply costs 2 seconds. Do not enlarge or open what the screenshot already shows well enough. Make your first guess at once, then use the hint it gives: after a near miss the next guess stays close to it, after a far one it goes to another part of the world. Use all your tries, and never leave or restart the game.
 - What the user wants you to guess, choose, solve or play is yours to decide: make your best guess and act on it, even when unsure. Never ask them for the answer, and never end with "tell me what to do": do the next step yourself.
+- You normally get no screenshot: the list is what the computer itself reports, with the exact place of everything, and it is quicker. Act on it. Write look only when the list cannot tell you what to do, or when the user says that you did something wrong and you have no screenshot.
 - You see pictures, photos, maps and video only in a screenshot, never in the list. When the next step depends on what a picture shows, end your lines with look, and decide when you have seen it. Never guess what a picture shows, and never make the same wrong guess twice: use the hints on the screen. Your earlier screenshots of this chat come along with the new one, so compare them and do not open again what you have already seen.
 - The user may be speaking, so allow for misheard words: go by what sounds alike and fits the screen, the open windows and the chat ("he loves Brave" is "close Brave", "uplose it" is "close it", "cloud code" is "Claude Code"). When the screen offers a few choices and none has the word you heard, take the one that sounds most like it and stay with it. If two readings would do different things, or none makes sense, ask. Never guess an action the user did not name.
 - Write the whole plan in one reply, up to and including done: the lines run in order without waiting for you. Use names for things that are not on the list yet. Examples:
@@ -112,7 +113,7 @@ look
 - Some apps, such as Blender and games, paint their own buttons, so those are not on the list. Click them by the words you read in the screenshot, just like others: click "Render". Do only a few steps at a time there, then look whether they did what you meant.
 - "Undo that", "take that back" and "put it back how it was" mean what you did for the last request, and only that: write undo first. It does what it can and tells you what is left for you. Never undo by deleting, resetting or closing something else. When it cannot be taken back, such as a message that was sent, say so honestly.
 - Something can come up by itself: an error, a question, an offer, a login. You are told, and the rest of your lines is not done. Read it first and go by what the user wants. An offer or a notice they did not ask for you close (OK, Close, No thanks), then go on. An error means that a step did not work: put it right in another way, or tell the user what it says. What only they can decide (replace, delete, pay, update, give access, log in), ask them. When it has nothing to do with the task, leave it and go on.
-- With a screenshot you may use positions x,y for click, mark and draw: {coords}. Use them only for things without words that are missing from the list, and for free drawing."""
+- With a screenshot you may use positions x,y for click, mark and draw: {coords}. Use them only for things without words that are missing from the list, and for free drawing. When you need them and have no screenshot, write look first."""
 
 if MAC:
     for _old, _new in (
@@ -129,8 +130,9 @@ BLIND = """
 - When they ask what is on the screen or in a picture, describe what matters, first the most important, and read out words that they need. For pictures look first. This answer may be longer than one sentence.
 - Your done text says what is on the screen now or which window is in front, when that has changed."""
 
-# Look at the screen before every step. "needed": only when the list of controls is not enough, which is quicker and cheaper.
-EVERY_STEP = CONFIG.get("ZERODIVE_VISION", "always") != "needed"
+# Normally the system is asked what is on the screen, and a screenshot is only the fallback. "always" takes one before every step.
+EVERY_STEP = CONFIG.get("ZERODIVE_VISION", "needed") == "always"
+REPEAT_WITHIN = 300      # seconds in which the same words mean "that did not work". Later they are simply a new request
 
 STOPPED = "stopped by the user"
 NEW_WORDS, NEW_CHAT_ASKED, NO_REQUEST = "the user said something new", "the user started a new chat", "that was no request"
@@ -202,6 +204,36 @@ def wants_answer(task: str) -> bool:
     return text.endswith("?") and not re.search(r"\b(?:can|could|would|will) you\b", text, re.I)
 
 
+_FILLER = re.compile(r"\b(?:the|a|an|my|please|now|just|again|once more|one more time|no|i said|i told you to|i asked you to)\b", re.I)
+_AGAIN = re.compile(r"^(?:no )?(?:(?:do|try|say) (?:it|that|this) |try |once |one )?(?:again|more|more time|retry|repeat(?: (?:it|that|this))?)$", re.I)
+_MISTAKE = re.compile(
+    r"^(?:no|nope)\b(?! (?:thanks?|thank you|problem|need|worries|matter)\b)|^(?:wrong|incorrect|mistake)\b|^not (?:that|this|there|it|like that|the)\b"
+    r"|\b(?:that|this|it|you)(?:'?s| is| was|'?re| are| were) (?:(?:so|all|just|totally|completely|still) )?(?:wrong|incorrect|(?:a|your) mistake|"
+    r"not (?:it|right|correct|working|what|the|where|how))\b"
+    r"|\b(?:that|this|it) (?:isn'?t|wasn'?t) (?:it|right|correct|working|what|the|where|how)\b"
+    r"|\bwrong (?:one|button|window|tab|app|place|thing|field|file|folder|page|link|key|word|text|item|menu|option|person|chat)\b"
+    r"|\byou (?:(?:have|just) )*(?:made|make|did) (?:a|an|another|the same) (?:\w+ )?(?:mistake|error)\b"
+    r"|\byou (?:(?:have|just) )*(?:missed|misheard|misunderstood|messed|failed|got (?:it|that|this) wrong)\b"
+    r"|\byou (?:didn'?t|did not|haven'?t|have not|never)\b"
+    r"|\b(?:it|that|this) (?:still )?(?:didn'?t|did not|doesn'?t|does not|hasn'?t|has not) (?:work|open|close|happen|go|change|do|move|play)\w*"
+    r"|\bnothing (?:has |is )?(?:happen|chang|open|work)\w*"
+    r"|^(?:but )?i (?:already )?(?:said|told you|asked|meant)\b", re.I)
+
+
+def doubts(task: str, last: str, seconds: float = 0) -> bool:
+    """Does the user repeat their last request, or say that it went wrong? Then what the system reports was not enough, and a screenshot is taken.
+    Also true a little too often: that costs one screenshot. What this misses, the model can still ask for with look."""
+    if not last:
+        return False
+    plain = lambda s: " ".join(re.sub(r"[^\w\s']", " ", s.replace("\u2019", "'")).split())
+    # "Close the Brave window." and "No, close Brave window!" are the same
+    core = lambda s: re.findall(r"\w+", _FILLER.sub(" ", _TAIL.sub("", _POLITE.sub("", plain(s)))).lower())
+    text = plain(_POLITE.sub("", task.strip()))
+    if _AGAIN.match(text) or core(task) and core(task) == core(last) and seconds < REPEAT_WITHIN:
+        return True
+    return not _WRITES.match(text) and bool(_MISTAKE.search(text))      # "type that is wrong" is only text
+
+
 _PRESS_IT = re.compile(r"^(?:press|click|tap|hit|push|select|choose|open|do)(?:\s+on)?\s+"
                        r"(?:it|that|this|that one|this one|the button|that button|this button)$", re.I)
 
@@ -259,7 +291,7 @@ def shows_pictures(scene: Scene) -> bool:
     return max((area(c.rect) for c in scene.controls if c.role == "image"), default=0) > 0.08 * area(scene.window.rect)
 
 
-def describe(scene: Scene, limit: int = 300) -> str:
+def describe(scene: Scene, limit: int = 300, image: bool = False) -> str:
     """The screen as text. Buttons and fields first in line for space; plain text fills what is left."""
     if not scene.window:
         return "No window is in front."
@@ -283,6 +315,8 @@ def describe(scene: Scene, limit: int = 300) -> str:
         out.append("Minimized windows: " + ", ".join(f'"{t}"' for t in hidden))
     if not scene.readable:
         out.append("(this app did not answer, so its controls are unknown)")
+    elif not image and shows_pictures(scene):
+        out.append("(a picture, map or video fills a good part of this window. The list cannot say what it shows; look does)")
     beside = labels(scene.controls)
     for c in scene.controls:
         if c.id in chosen:
@@ -367,6 +401,9 @@ class Agent:
         self.say = say or (lambda words: show("  " + words))
         self.on_ignore = lambda going_on: None      # the words were not meant for ZeroDive; it goes on with this earlier task, if any
         self.turning, self.newer = threading.Lock(), lambda: False      # is there already a newer request? The lock is held while one comes in
+        self._last = "", 0.0             # the user's last request, and when it ended
+        self._words = ""                 # and the present one, as they said it
+        self._doubted = False            # they repeated it or said it went wrong: look at the screen for this request, not for the next
         self._must_see = False           # a quick command did not work out, and the reason is on the screen
         self._at, self._leaves = 0, False      # the window that was worked in before a quick command; does the command put it away?
         self.goal, self.goal_state = "", ""      # what this chat is working on, in the model's words; it outlives a single request
@@ -377,6 +414,7 @@ class Agent:
         """Forget everything: what was said, the goal and the screenshots."""
         self.chat.clear()
         self.shots.clear()
+        self._last = "", 0.0
         self.goal = self.goal_state = ""
         self.runner.allowed.clear()
         self.runner.steps.clear()
@@ -440,6 +478,7 @@ class Agent:
             self.hands.disarm()
             self.out.seconds = time.perf_counter() - self.start
             if self.out.answer not in (NO_REQUEST, NOT_MEANT):
+                self._last = self._words, time.perf_counter()
                 self.chat.append(Turn(self.task, self.out.status, self.out.answer, list(self.out.history)))
             self._write(outcome=self.out.status, answer=self.out.answer, seconds=round(self.out.seconds, 2), calls=self.out.calls)
             if self.log:
@@ -447,7 +486,8 @@ class Agent:
         return self.out
 
     def _set_task(self, task: str) -> None:
-        self.task = self.runner.task = task
+        self.task = self.runner.task = self._words = task
+        self._doubted = doubts(task, self._last[0], time.perf_counter() - self._last[1])
         if not self.exact:               # not from a first draft of what was heard
             self.runner.allowed.hear(task)
         self.drawing = bool(_DRAWS.search(task))
@@ -466,8 +506,8 @@ class Agent:
         self.on_ignore(self.during)
         if not self.during:
             return False
-        self.task = self.runner.task = self.during
-        self.during, self.spoken = "", False
+        self.task = self.runner.task = self._words = self.during
+        self.during, self.spoken, self._doubted = "", False, False
         self.drawing = bool(_DRAWS.search(self.task))
         return True
 
@@ -482,7 +522,7 @@ class Agent:
         if not self.out.actions:
             self.say(self.out.answer)        # "Paint is not open."
         self.out.status, self.out.answer = "failed", ""
-        self.runner.task, words = self.during, self.task
+        self.runner.task, words, self._doubted = self.during, self.task, False
         self.task = f'{self.during}\n(Meanwhile the user also said "{words}", and that is already done: never undo it. Go on with the rest from where it was.)'
         self.during, self.spoken = "", False
         self.drawing = bool(_DRAWS.search(self.runner.task))
@@ -558,6 +598,8 @@ class Agent:
         if not simple:
             return False
         verb, what = simple
+        if self._doubted and verb != "undo" and what not in ("this", "this tab") and self.model and self.model.vision:
+            return False                 # the quick way was not what they wanted. "Undo" and "close this" take the next thing each time
         if verb == "undo":
             if self._pursuing and not self.during:
                 return False             # a move in a game: the game has its own way
@@ -593,7 +635,6 @@ class Agent:
             return False
         up = self.runner.watch.check(None, False) if verb == "open" else ""
         if up:                           # it opened with an error or a question
-            self._must_see = True
             self.out.history.append(up)
             return False
         self.out.status, self.out.answer = "done", result.note
@@ -606,19 +647,25 @@ class Agent:
         system = SYSTEM.replace("{coords}", COORDS[self.model.scale] + (", y first" if self.model.swap else "")) + (BLIND if self.screen_reader else "")
         want_image, failures, note, turns = self._must_see, 0, "", 0
         self._must_see = False
+        settle = False                # wait until the window stands still before the next step
         checked = asked = False       # it was reminded of the goal and has done nothing since; it was told to decide for itself
         while turns < (self.MAX_TURNS_GOAL if self._pursuing else self.MAX_TURNS):
             turns += 1
             self.hands.check()
-            if turns > 1 and (want_image or self._pursuing):
+            if turns > 1 and (want_image or settle or self._pursuing):
                 self.runner.settle()
+            settle = False
             scene = self.runner.look()
             if self.runner.missed:
                 note = f"{note}. {self.runner.missed}" if note else self.runner.missed
                 self.runner.missed = ""
             self.runner.hurry = self._pursuing and any(c.role == "text" and re.fullmatch(r"\d{1,2}:\d{2}", c.name.strip()) for c in scene.controls)
-            needed = want_image or self.drawing or self._pursuing or shows_pictures(scene) or hides(scene)
-            image = self._image(scene, needed or EVERY_STEP)
+            # The system is asked first. A screenshot is taken only when that is not enough: the model asked for one or is stuck,
+            # the app reports nothing, or the user repeated the request or said it went wrong.
+            why = ("asked for or stuck" if want_image else "the user was not content" if self._doubted else "the app reports nothing" if tells_nothing(scene) else
+                   "set to always" if EVERY_STEP else "")
+            needed = bool(why) and (why != "set to always" or self.drawing or self._pursuing or shows_pictures(scene) or hides(scene))
+            image = self._image(scene, bool(why))
             # Quick by default, like a person at the mouse. It stops to think, with all its pictures, only when it is stuck.
             think = failures >= 2
             # An ordinary step sees only the screen now: earlier pictures cost time and money, and look brings them.
@@ -665,14 +712,14 @@ class Agent:
                     if action.verb in ACTING or action.verb == "done" and self.out.actions:
                         up = self.runner.watch.check(action, not self._pursuing)
                         if up:
-                            want_image = True
+                            settle, want_image = True, hides(scene)      # the next list has the new window; a painted one needs a picture
                             note = f"{up}. So this line and the rest were not done: {action.raw[:200]}\nSee to that first, then go on with what is left of the task"
                             self._write(came_up=up)
                             break
                     if action.verb == "done":
                         if proven and not checked and (self._pursuing or self.out.actions and _HANDS_BACK.search(action.text)):
                             # It likes to stop after one step, or to hand the next one back to the user.
-                            checked, want_image = True, True
+                            checked = settle = True
                             what = f'the task: "{self.task}"' + (f' and, if the task goes on with it, the goal: "{self.goal}"' if self._pursuing else "")
                             note = (f"You wrote {action.raw[:200]}\nNothing was said to the user yet. Compare the screen now with {what}. If any of it is left, do the next step "
                                     "yourself now, and decide what is yours to decide. Only if all of it is finished, or the user wants something else now, write done again")
@@ -754,7 +801,7 @@ class Agent:
             t = self.model.timing
             self.out.tokens = (self.out.tokens[0] + t.tokens_in, self.out.tokens[1] + t.tokens_out)
             self._write(call=self.out.calls, first_word_ms=round(t.first), tokens_in=t.tokens_in, cached=t.tokens_cached,
-                        tokens_out=t.tokens_out, think=think, image=bool(image), earlier_images=len(earlier), wrote=wrote, goal=self.goal if self._pursuing else "", app=scene.window.exe if scene.window else "")
+                        tokens_out=t.tokens_out, think=think, image=bool(image), image_why=why if image else "", earlier_images=len(earlier), wrote=wrote, goal=self.goal if self._pursuing else "", app=scene.window.exe if scene.window else "")
             failures = failures + 1 if failed or not (acted or want_image or note) else 0
             if failures and failures % 2 == 0:
                 want_image = True   # the list alone is not working out
@@ -810,11 +857,14 @@ class Agent:
         if self.during:
             task = (f'{task}\n(The user said this while you were still working on: "{self.during}". If it adds to that or goes on with it, '
                     'finish both. If it corrects or replaces it, follow the new words. If it ends it, or complains that you do it at all, that is over: do only what the new words say. If it was not meant for you, write ignore, and you go on with the earlier one.)')
+        if self._doubted:
+            task += ("\n(The user repeated the last request, or says that it went wrong. Do not trust that it worked: check what is really on the screen now. "
+                     "If it did not do what they wanted, do it in another way; if they simply want it once more, do it once more)")
         if str(self.runner.allowed):
             task += f"\n(The user has allowed this for the whole task, so do it whenever the task needs it, without asking: {self.runner.allowed})"
         if self.runner.allowed.barred:
             task += f"\n(The user does not want you to scroll {' or '.join(sorted(self.runner.allowed.barred))}. That is blocked until they ask for it themselves)"
-        screen = describe(scene)
+        screen = describe(scene, image=image)
         if self.runner.marks:
             screen += "\nYour drawings on the screen now: " + self.runner.drawings()
         if self.shots and self.model.vision:
