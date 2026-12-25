@@ -287,6 +287,12 @@ def bar() -> None:
         check("the bar is at the top centre", app.y < 80 and abs(app.x + app.wide / 2 - desktop.screen_size()[0] / 2) < 3, (app.x, app.y))
         check("the bar is what the mouse would hit", desktop.root_at(app.x + 60, app.y + app.high // 2) == app.parts[0],
               (desktop.root_at(app.x + 60, app.y + app.high // 2), app.parts))
+        x, y = app.x + 7, app.y + 4
+        check("it has no title bar", desktop.frame_rect(app.parts[0]) == (x, y, x + app.wide - 14, y + app.high - 8), desktop.frame_rect(app.parts[0]))
+        app.ready.wait(60)
+        shot = app.eyes.screen.crop((app.x + 20, app.y + 6, app.x + app.wide - 20, app.y + app.high - 6))[0]
+        grey = (abs(shot.astype(int) - 0x58).max(axis=2) < 12).mean()
+        check("the bar is painted", grey > 0.5, f"{grey:.2f} of it is grey")
         front = desktop.exe_of(desktop.pid_of(desktop.foreground()))
         print("     in front:", front)
 
@@ -311,7 +317,8 @@ def bar() -> None:
         on_ui(lambda: app._add("zerodive", "This is what an answer looks like. It has a second sentence, so that it needs two lines."))
         time.sleep(0.4)
         photo("bar with card")
-        check("the card is shown", app.card_high > 0)
+        l, t, r, b = desktop.frame_rect(app.parts[1])
+        check("the card is shown", app.card_high > 0 and (r - l, b - t) == (app.card_wide - 14, app.card_high - 14), ((l, t, r, b), app.card_high))
 
     @part
     def bar_settings():

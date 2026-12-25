@@ -556,9 +556,8 @@ def never_active(hwnd: int, on: bool) -> None:
 
 
 def no_frame(widget) -> None:
-    """A Tk window without a title bar. The usual way, overrideredirect, makes one that can never have the keyboard on a Mac.
-    Before it is shown for the first time."""
-    widget.tk.call("::tk::unsupported::MacWindowStyle", "style", widget, "plain", "none")
+    """A Tk window without a title bar. The usual way, overrideredirect, makes one that can never have the keyboard on a Mac."""
+    widget.tk.call("wm", "attributes", widget, "-stylemask", "")
 
 
 def _repaint(window) -> None:
