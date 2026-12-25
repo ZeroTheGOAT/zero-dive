@@ -101,7 +101,10 @@ class App:
             with contextlib.suppress(tk.TclError):
                 r.iconbitmap(default=str(ROOT / "zerodive" / "zerodive.ico"))
         r.withdraw()
-        r.overrideredirect(True)
+        if MAC:
+            desktop.no_frame(r)
+        else:
+            r.overrideredirect(True)
         u = self.unit = 1.0 if MAC else r.winfo_fpixels("1i") / 96
         px = lambda n: round(n * u)
         self.wide, self.high, self.card_wide, self.card_high = px(300), px(36), px(330), 0
@@ -140,7 +143,10 @@ class App:
         for part in (self.card, self.closer):
             part.withdraw()
             part.protocol("WM_DELETE_WINDOW", self.quit)
-            part.overrideredirect(True)
+            if MAC and part is self.card:          # the settings in it need the keyboard
+                desktop.no_frame(part)
+            else:
+                part.overrideredirect(True)
             part.attributes("-topmost", True)
         self.permit = tk.Canvas(self.card, bg=BG, highlightthickness=0, bd=0)       # Allow / Don't allow
         self.permit_high, self.permit_until, self.permit_heard = 0, 0.0, ""
@@ -168,13 +174,18 @@ class App:
 
         r.protocol("WM_DELETE_WINDOW", self.quit)
         # Shown once out of sight, so that it knows its width before the first text has to be measured.
-        self.card.geometry(f"{self.card_wide - 2 * px(7)}x{px(100)}+-9000+-9000")
+        # A Mac paints nothing in a window that is on no screen, so there it is see-through instead.
+        aside = "+0+40" if MAC else "+-9000+-9000"
+        if MAC:
+            for part in (r, self.card, self.closer):
+                part.attributes("-alpha", 0.0)
+        self.card.geometry(f"{self.card_wide - 2 * px(7)}x{px(100)}{aside}")
         self.card.deiconify()
         self.card.update()
         self.card.withdraw()
         if MAC:                                    # it numbers a window only when it is shown
             for part in (r, self.closer):
-                part.geometry("60x30+-9000+-9000")
+                part.geometry("60x30" + aside)
                 part.deiconify()
                 part.update()
             self.closer.withdraw()
@@ -186,6 +197,9 @@ class App:
         desktop.on_taskbar(self.hwnd)
         place = self.settings.get("place")
         self._go_home(tuple(place) if isinstance(place, list) and len(place) == 2 else None)
+        if MAC:
+            for part in (r, self.card, self.closer):
+                part.attributes("-alpha", 1.0)
         self.back.visible(True)
         r.deiconify()
         r.update()

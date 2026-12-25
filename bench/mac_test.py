@@ -207,6 +207,7 @@ def control() -> None:
             do("scroll down 5")
             do("press cmd+t", ("ok", "weak"))
             do("close tab", ("ok",))
+            print("     tabs:", [(c.name, c.state) for c in eyes.scene(2).controls if c.role == "tab"])
             photo(f"{app} done")
             do(f'close "{app}"')
         server.shutdown()
@@ -234,7 +235,7 @@ def control() -> None:
         before = desktop.last_input()
         hands.press("shift")
         hands.press("esc")
-        check("a key press is counted", desktop.last_input() != before)
+        check("a key press is counted", until(lambda: desktop.last_input() != before, 1), (before, desktop.last_input()))
 
     try:
         for test in (mouse, textedit, windows, calculator, dock, browser, drawing, stopping):
@@ -254,6 +255,7 @@ def bar() -> None:
     subprocess.run(["open", "-a", "TextEdit", str(ROOT / "requirements.txt")])
     time.sleep(3)
     app = app_module.App(None, voice=False)
+    print("     Tk", app.root.tk.call("info", "patchlevel"))
     asked: list[str] = []
 
     def on_ui(action):
@@ -338,7 +340,7 @@ def bar() -> None:
 
     @part
     def bar_task():
-        app.ready.wait(20)
+        app.ready.wait(60)
         on_ui(lambda: app.submit("open calculator"))
         check("a task runs", until(lambda: app.results, 20) and app.results[-1].status == "done", app.results[-1:] and (app.results[-1].status, app.results[-1].answer))
         check("Calculator is in front", until(lambda: desktop.exe_of(desktop.pid_of(desktop.foreground())) == "Calculator", 3), desktop.describe(desktop.foreground()))
@@ -375,7 +377,7 @@ def bar() -> None:
         for up in (False, True):
             for name in ("ctrl", "option", "g") if not up else ("g", "option", "ctrl"):
                 keys.post(keys.key(keys.KEYS[name], up=up))
-                time.sleep(0.05)
+                time.sleep(0.1)
         check("Control+Option+G switches the microphone", until(lambda: presses == [1], 1), presses)
 
     @part

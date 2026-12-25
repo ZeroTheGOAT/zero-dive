@@ -249,7 +249,7 @@ class Overlay:
         self.hwnd = 0
         self._last: list = []
 
-    def ready(self, timeout: float = 10) -> bool:
+    def ready(self, timeout: float = 30) -> bool:      # the first start on a slow computer takes more than 10
         if not self.hwnd and self._conn.poll(timeout):
             self.hwnd = self._conn.recv()
         return bool(self.hwnd)

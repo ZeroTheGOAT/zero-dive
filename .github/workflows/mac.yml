@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-14, macos-15, macos-15-intel, macos-26]
+        os: [macos-15, macos-15-intel, macos-26]      # GitHub has no macOS 14 computers any more
     runs-on: ${{ matrix.os }}
     timeout-minutes: 25
     steps:
@@ -36,6 +36,17 @@ jobs:
         run: .venv/bin/python -m pytest -q tests
       - name: Check the installation
         run: .venv/bin/python -m zerodive doctor
+      - name: Get Chrome past its first start
+        if: always()
+        run: |
+          # Homebrew put it there. Without this, macOS asks a person whether to open it, and Chrome asks to be the main browser.
+          sudo xattr -dr com.apple.quarantine "/Applications/Google Chrome.app" || true
+          mkdir -p "$HOME/Library/Application Support/Google/Chrome"
+          touch "$HOME/Library/Application Support/Google/Chrome/First Run"
+          open -g -a "Google Chrome" about:blank
+          sleep 20
+          osascript -e 'tell application "Google Chrome" to quit' || pkill -x "Google Chrome" || true
+          sleep 2
       - name: Real windows, mouse and keyboard
         if: always()
         run: .venv/bin/python -u bench/mac_test.py control --shots shots

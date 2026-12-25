@@ -27,6 +27,8 @@ def control(get, parent: str, focused: bool, titled=lambda element: "") -> dict 
     if not role:
         return None
     raw = get("AXValue")
+    if isinstance(raw, bool):            # Safari says so of its tabs, others say 1 and 0
+        raw = int(raw)
     value = raw if isinstance(raw, str) else words(raw)
     state = []
     if sub == "AXTabButton" or role == "radio" and parent == "AXTabGroup":

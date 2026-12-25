@@ -309,6 +309,8 @@ def test_corner_buttons_are_clicked(monkeypatch):
     named = lambda name, l, rr: Control(id=1, role="button", name=name, rect=(l, 0, rr, 30))
     controls = [named("Close", 300, 320), named("Minimize", 850, 900), named("Restore", 900, 950), named("Close", 950, 1000)]
     r.eyes = type("E", (), {"scene": lambda self, *a, **k: Scene(None, controls)})()
+    monkeypatch.setattr(module, "MAC", False)        # a Mac asks the window itself, see mac.corner
+    monkeypatch.setattr(module.desktop, "corner", lambda h, which: None)
     monkeypatch.setattr(module.desktop, "frame_rect", lambda h: (0, 0, 1000, 800))
     monkeypatch.setattr(module.desktop, "root_at", lambda x, y: 7)
     monkeypatch.setattr(module.desktop, "pid_of", lambda h: -1)

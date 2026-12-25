@@ -144,7 +144,9 @@ def _on_screen(fresh: float = 0.015) -> list[_Shown]:
 def _one(hwnd: int) -> _Shown | None:
     if hwnd <= 0:
         return None
-    return next((w for w in _on_screen() if w.number == hwnd), None) or next(iter(_info(Quartz.kCGWindowListOptionIncludingWindow, hwnd)), None)
+    # Asked for one window alone, macOS says nothing about it while it is minimized, so look through all of them.
+    return (next((w for w in _on_screen() if w.number == hwnd), None)
+            or next((w for w in _info(Quartz.kCGWindowListOptionAll) if w.number == hwnd), None))
 
 
 def _big(w: _Shown) -> bool:
@@ -321,7 +323,8 @@ def exists(hwnd: int) -> bool:
         except PermissionError:
             pass
         return True
-    return _one(hwnd) is not None
+    # The system keeps some closed windows on its list of all windows; their app does not know them any more.
+    return any(w.number == hwnd for w in _on_screen()) or element(hwnd) is not None
 
 
 def shown(hwnd: int) -> bool:
@@ -552,6 +555,20 @@ def never_active(hwnd: int, on: bool) -> None:
     """Not possible for the windows of Tk: the bar gives the keyboard back by itself, see App._poll."""
 
 
+def no_frame(widget) -> None:
+    """A Tk window without a title bar. The usual way, overrideredirect, makes one that can never have the keyboard on a Mac.
+    Before it is shown for the first time."""
+    widget.tk.call("::tk::unsupported::MacWindowStyle", "style", widget, "plain", "none")
+
+
+def _repaint(window) -> None:
+    """Tk paints a window that changed while it was on no screen with zero pixels to the point, so it stays blank."""
+    view, screen = window.contentView(), window.screen()
+    if view and view.layer() and screen and view.layer().contentsScale() != screen.backingScaleFactor():
+        view.viewDidChangeBackingProperties()
+        view.setNeedsDisplay_(True)
+
+
 def take_keyboard(hwnd: int) -> None:
     """The user wants to type into this window."""
     if window := _own(hwnd):
@@ -571,6 +588,7 @@ def stack(hwnds: list[int]) -> None:
             float_above(window, AppKit.NSStatusWindowLevel + (1 if n else 0))
             if window.isVisible():
                 window.orderFrontRegardless()
+                _repaint(window)
 
 
 def float_above(window, level: int) -> None:
@@ -618,7 +636,7 @@ def hotkey(pressed, shifted, taken) -> None:
     shift = Quartz.kCGEventFlagMaskShift
     state, was = Quartz.kCGEventSourceStateHIDSystemState, False
     while True:
-        time.sleep(0.03)
+        time.sleep(0.015)                # a quick press is down for only 50 ms
         flags = Quartz.CGEventSourceFlagsState(state) & (wanted | shift | Quartz.kCGEventFlagMaskCommand)
         now = bool(flags in (wanted, wanted | shift) and Quartz.CGEventSourceKeyState(state, 5))
         if now and not was:

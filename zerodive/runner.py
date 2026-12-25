@@ -1370,7 +1370,9 @@ class Runner:
         if name:
             found = [c for c in self._match_name(scene, Target(name=name, role="tab")) if c in tabs]
         else:
-            found = [c for c in tabs if "selected" in c.state] or (tabs if len(tabs) == 1 else [])
+            title = norm(scene.window.title)         # not every browser says which tab is chosen, but the window is called like it
+            found = ([c for c in tabs if "selected" in c.state] or (tabs if len(tabs) == 1 else [])
+                     or [c for c in tabs if c.name and (title + " - ").startswith(norm(c.name) + " - ")])
         if len(found) != 1:
             return Result("fail", f'{len(found) or "no"} tabs match. Tabs here: ' + ", ".join(f'"{c.name[:40]}"' for c in tabs[:15]))
         tab = found[0]
@@ -1453,7 +1455,11 @@ class Runner:
             named = [x for x in now if wanted and (wanted in norm(x.title) or MAC and norm(x.exe) == wanted)]
             pick = next(iter(fresh or named), None)
             other = desktop.foreground()
-            if not pick and other != front and desktop.title(other):
+            if MAC and not pick and other < 0 and other != front and (not wanted or norm(desktop.exe_of(-other)) == wanted):
+                # The app comes to the front first and its window a moment later. A few have none.
+                if time.perf_counter() > end - 4:
+                    pick = desktop.describe(other)
+            elif not pick and other != front and desktop.title(other):
                 # An app that was already open may come forward under another name. Say so, instead of taking it for the right one.
                 if wanted and time.perf_counter() > end - 7:
                     return Result("weak", f'started "{found[0]}", but the window in front now is "{desktop.title(other)[:60]}". Check whether that is it')

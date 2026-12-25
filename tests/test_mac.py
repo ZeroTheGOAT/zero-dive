@@ -36,6 +36,8 @@ def test_states():
     assert read(Role="AXCheckBox", Title="Fresh", Value=0)["state"] == "off"
     tab = read(Role="AXRadioButton", Subrole="AXTabButton", Title="News", Value=1)
     assert (tab["role"], tab["state"], tab["value"]) == ("tab", "selected", "")
+    assert read(Role="AXRadioButton", Subrole="AXTabButton", Title="News", Value=True)["state"] == "selected"
+    assert read(Role="AXRadioButton", Subrole="AXTabButton", Title="News", Value=False)["state"] == ""
     assert read("AXTabGroup", Role="AXRadioButton", Title="General", Value=0)["role"] == "tab"
     assert read(Role="AXPopUpButton", Title="Size", Expanded=False)["state"] == "collapsed"
     assert read(Role="AXRow", Subrole="AXOutlineRow", Selected=True)["role"] == "treeitem"
