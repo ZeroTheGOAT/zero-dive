@@ -102,9 +102,30 @@ def test_a_goal_brings_pictures_and_done_is_checked_once(make):
     a = make('goal "win the game"\nclick "Button 1"\nlook\n', 'done "Tell me the city."\n', 'click "Button 2"\nlook\n', 'done "x"\n', 'done "Won."\n')
     out = a.run("play the game")
     assert (out.status, out.answer, out.calls) == ("done", "Won.", 5)
-    assert [seen for _, seen, _ in a.model.asked] == [False, True, True, True, True]
+    assert [seen for _, seen, _ in a.model.asked] == [True] * 5
     assert "win the game" in a.model.asked[2][0] and "decide what is yours" in a.model.asked[2][0]
     assert a.goal_state.startswith("finished")
+
+
+def test_an_ordinary_step_sees_only_the_screen_now(make, monkeypatch):
+    a = make('click "Button 1"\ndone "a"\n', 'done "b"\n', 'look\n', 'done "c"\n')
+    a.run("press button 1")
+    a.run("and now?")
+    a.run("what was it before?")
+    assert [(seen, len(earlier)) for _, seen, earlier in a.model.asked] == [(True, 0), (True, 0), (True, 0), (True, 3)]
+    monkeypatch.setattr(agent_module, "EVERY_STEP", False)
+    b = make('done "a"\n')
+    b.run("what is this?")
+    assert not b.model.asked[0][1]
+
+
+def test_the_model_is_told_not_to_scroll(make):
+    a = make('done "Sorry."\n', 'done "ok"\n', 'done "ok"\n')
+    a.run("Why are you scrolling up again and again? Don't do it.")
+    a.run("Type it all at once")
+    assert "does not want you to scroll up." in a.model.asked[1][0]
+    a.run("Scroll up")
+    assert "does not want you to scroll" not in a.model.asked[2][0]
 
 
 def test_simple_answers_need_no_second_look(make):

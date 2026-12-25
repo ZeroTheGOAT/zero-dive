@@ -11,7 +11,7 @@ from pathlib import Path
 
 from .eyes import ACTIONABLE, Eyes, Scene, changed_fraction, hides, labels, shrink
 from .hands import Hands, Stopped
-from .models import COORDS, ROOT, Model, ModelError, lines
+from .models import CONFIG, COORDS, ROOT, Model, ModelError, lines
 from .runner import Denied, Runner, View
 from .script import Action, BadLine, parse, place_named
 from .system import MAC, desktop
@@ -129,6 +129,9 @@ BLIND = """
 - When they ask what is on the screen or in a picture, describe what matters, first the most important, and read out words that they need. For pictures look first. This answer may be longer than one sentence.
 - Your done text says what is on the screen now or which window is in front, when that has changed."""
 
+# Look at the screen before every step. "needed": only when the list of controls is not enough, which is quicker and cheaper.
+EVERY_STEP = CONFIG.get("ZERODIVE_VISION", "always") != "needed"
+
 STOPPED = "stopped by the user"
 NEW_WORDS, NEW_CHAT_ASKED, NO_REQUEST = "the user said something new", "the user started a new chat", "that was no request"
 NOT_MEANT = "that was not meant for ZeroDive"
@@ -228,6 +231,8 @@ def prompt_for(chat: str, task: str, done: str, note: str, screen: str, image: b
         parts.append("Note: " + note)
     parts.append("Screen now" + (f" (screenshot of this window attached, {image[0]} x {image[1]} pixels; positions on it are its pixels)" if isinstance(image, tuple) else
                                 " (screenshot of this window attached)" if image else "") + ":\n" + screen)
+    if image:
+        parts.append("(The screenshot shows what is really visible now, how far a game or test is, and what is in the way. The list has the exact names: click by those)")
     go_on = (" First decide: do these words go on with the goal, or do they ask for something else, such as a thing in another window that is in front now? "
              "Then the goal is over: do only what they ask, in the window in front." if goal else
              " The chat above only helps to understand it: do what these words ask, and nothing else from earlier. \"Continue\" and \"again\" do ask for the last thing." if chat else "")
@@ -528,7 +533,11 @@ class Agent:
             self.out.first_action = time.perf_counter() - self.start
         self.out.actions += 1
         waited = self.hands.waited
-        result = self.runner.run(action)
+        try:
+            result = self.runner.run(action)
+        except Stopped:
+            self._write(action=action.raw, status="cut off")
+            raise
         if self.hands.waited > waited:
             self._write(user_had_the_mouse=round(self.hands.waited - waited, 1))
         self._write(action=action.raw, status=result.status, note=result.note, ms=round(result.ms))
@@ -608,11 +617,14 @@ class Agent:
                 note = f"{note}. {self.runner.missed}" if note else self.runner.missed
                 self.runner.missed = ""
             self.runner.hurry = self._pursuing and any(c.role == "text" and re.fullmatch(r"\d{1,2}:\d{2}", c.name.strip()) for c in scene.controls)
-            image = self._image(scene, want_image or self.drawing or self._pursuing or shows_pictures(scene))   # these need to see
+            needed = want_image or self.drawing or self._pursuing or shows_pictures(scene) or hides(scene)
+            image = self._image(scene, needed or EVERY_STEP)
             # Quick by default, like a person at the mouse. It stops to think, with all its pictures, only when it is stuck.
             think = failures >= 2
-            earlier = self._earlier(self.MAX_SHOTS if think else self.QUICK_SHOTS) if image else []
-            text = self._prompt(self.task, scene, note, bool(image))
+            # An ordinary step sees only the screen now: earlier pictures cost time and money, and look brings them.
+            earlier = self._earlier(self.MAX_SHOTS if think else self.QUICK_SHOTS) if image and needed else []
+            more = bool(self.shots) and not earlier
+            text = self._prompt(self.task, scene, note, bool(image), bool(earlier))
             if image:
                 self._keep(image, scene)
             self.out.calls += 1
@@ -675,7 +687,7 @@ class Agent:
                         break
                     if action.verb == "look":
                         want_image = True
-                        if image and not acted or not self.model.vision:
+                        if image and not acted and not more or not self.model.vision:
                             note, failed = 'look brings nothing new: what you see is the screen right now. If it shows that the task is finished, write done "short answer". If not, act on it, or ask the user', True
                         break
                     if action.verb == "say":
@@ -755,7 +767,7 @@ class Agent:
         self.runner.view = None
         if not self.model.vision or not scene.window:
             return ""
-        if not (wanted or hides(scene)):
+        if not wanted:
             return ""
         data, size, rect = self.eyes.screen.jpeg(scene.window.rect, 1600)      # small text and small pictures need the detail
         self.runner.view = View(rect, size, self.model.scale, self.model.swap)
@@ -794,18 +806,20 @@ class Agent:
         (l, t), (r, b) = view.to_screen(n[0], n[1]), view.to_screen(n[2], n[3])
         return (min(l, r), min(t, b), max(l, r), max(t, b)) if l != r and t != b else None
 
-    def _prompt(self, task: str, scene: Scene, note: str, image: bool) -> str:
+    def _prompt(self, task: str, scene: Scene, note: str, image: bool, earlier: bool = False) -> str:
         if self.during:
             task = (f'{task}\n(The user said this while you were still working on: "{self.during}". If it adds to that or goes on with it, '
                     'finish both. If it corrects or replaces it, follow the new words. If it ends it, or complains that you do it at all, that is over: do only what the new words say. If it was not meant for you, write ignore, and you go on with the earlier one.)')
         if str(self.runner.allowed):
             task += f"\n(The user has allowed this for the whole task, so do it whenever the task needs it, without asking: {self.runner.allowed})"
+        if self.runner.allowed.barred:
+            task += f"\n(The user does not want you to scroll {' or '.join(sorted(self.runner.allowed.barred))}. That is blocked until they ask for it themselves)"
         screen = describe(scene)
         if self.runner.marks:
             screen += "\nYour drawings on the screen now: " + self.runner.drawings()
         if self.shots and self.model.vision:
             screen += "\n(Your latest screenshots of this chat are " + (
-                "attached too, oldest first. They show the past; act only on the last one, the screen now)" if image else "kept; look shows them to you again)")
+                "attached too, oldest first. They show the past; act only on the last one, the screen now)" if earlier else "kept; look shows them to you again)")
         goal = f"{self.goal} ({self.goal_state})" if self.goal else ""
         if image and self.runner.view and self.runner.view.scale == "px":
             image = self.runner.view.size

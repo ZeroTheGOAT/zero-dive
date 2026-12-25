@@ -130,16 +130,46 @@ def grants(text: str) -> bool:
     return bool(heard.named or heard.general)
 
 
+WAYS = {"up", "down", "left", "right"}
+_SCROLL = r"\b(?:scroll|s?crawl)(?:s|ed|ing|led|ling)?\b"       # the speech service hears "crawling up" too
+_DICTATED = re.compile(r"^\W*(?:please )?(?:type|write|enter|search|google|send|reply|post|say|tell|message)\b", re.I)
+_NO_SCROLL = re.compile(r"(?:\b(?:don.?t|do not|never|stop|quit|no more|without|not to|no need to)\s+"
+                        r"(?:(?:ever|again|keep|you|start|be|do|any|the|please|just|go|going|need|have|want|to|it|fucking)\s+){0,5}"
+                        r"|\byou (?:just )?(?:keep|kept) (?:on )?)" + _SCROLL, re.I)
+_GO = re.compile(_SCROLL + r"|\b(?:go|move|page) (?:back |all the way )*(?:up|down)\b|\bto the (?:top|bottom)\b", re.I)
+
+
+def scrolling(text: str, barred: set[str]) -> set[str]:
+    """The ways the user does not want the page scrolled, after these words. "Why are you scrolling up again?" is a no, "scroll up" lifts it."""
+    barred = set(barred)
+    if _DICTATED.match(text):
+        return barred
+    for part in re.split(r"[.,;:!?]+|\b(?:but|instead|then)\b", text.replace("\u2019", "'").lower()):
+        go = _GO.search(part)
+        if not go:
+            continue
+        ways = WAYS & set(re.findall(r"[a-z]+", part.replace("top", "up").replace("bottom", "down"))) or WAYS
+        why = re.search(r"\bwhy\b", part)
+        wanted = re.search(r"\b(?:can|could|would|will) you\b|\b(?:don't|never|not|did you|do you) stop\b", part) or why and re.search(r"n't\b|\bnot\b|\bstop", part)
+        if not wanted and (_NO_SCROLL.search(part) or why and re.search(_SCROLL, part)):
+            barred |= ways
+        else:
+            barred -= ways
+    return barred
+
+
 class Allowed:
     """What the user has allowed in this chat."""
 
     def __init__(self):
+        self.barred: set[str] = set()    # ways it may not scroll, until the user asks for it again
         self.where: dict[str, str] = {}  # kind -> the program it is for; "" until it is first used
         self.lasting = False             # "don't ask again": every yes from now on counts for the rest of the task
 
     def clear(self) -> None:
         self.where.clear()
         self.lasting = False
+        self.barred = set()
 
     def next_task(self) -> None:
         """The last task is over. What it used up goes; what was given ahead of time stays."""
@@ -147,10 +177,12 @@ class Allowed:
 
     def hear(self, text: str) -> Heard:
         heard = Heard(text)
+        self.barred = scrolling(text, self.barred)
         for kind in heard.withheld:
             self.where.pop(kind, None)
         if heard.ask_first:
-            self.clear()
+            self.where.clear()
+            self.lasting = False
         for kind in heard.named - EVERY_TIME:
             self.where[kind] = ""
         if heard.general:

@@ -2,7 +2,8 @@
 import pytest
 
 from zerodive.allow import ALWAYS, KINDS, Allowed, Heard, kinds
-from zerodive.runner import RISKY
+from zerodive.runner import RISKY, Runner
+from zerodive.script import parse
 from zerodive.voice import permission
 
 BRAVE = "brave.exe"
@@ -111,3 +112,53 @@ def test_the_bar_passes_it_on():
     words = "Yes. Don't ask for permission again."
     assert permission(words, RESET) == words
     assert permission("Yes.", RESET) is True and permission("No.", RESET) is False
+
+
+@pytest.mark.parametrize("words, ways", [
+    ("Why are you scrolling up again and again? Don't do it.", {"up"}),      # these three were really said
+    ("Why the fuck did you scroll up again?", {"up"}),
+    ("Why are you scrolling up?", {"up"}),
+    ("Why is it crawling up again?", {"up"}),
+    ("Don't scroll.", {"up", "down", "left", "right"}),
+    ("I don't want you to scroll up.", {"up"}),
+    ("Stop scrolling down and finish the test.", {"down"}),
+    ("You keep scrolling up.", {"up"}),
+    ("Don't scroll up, scroll down.", {"up"}),
+])
+def test_no_more_scrolling(words, ways):
+    allowed = Allowed()
+    allowed.hear(words)
+    assert allowed.barred == ways
+    allowed.hear("Complete the test as fast as possible.")
+    allowed.next_task()
+    assert allowed.barred == ways
+    allowed.hear("Ask me before you delete anything.")
+    assert allowed.barred == ways
+    allowed.hear("Now scroll up and scroll down.")
+    assert not allowed.barred & {"up", "down"}
+
+
+@pytest.mark.parametrize("words", [
+    "Scroll up.", "Why don't you scroll up?", "Why did you stop scrolling?", "Don't stop scrolling.", "Can you scroll up again?",
+    "Go back up.", "Scroll to the top.", "Type don't scroll up.", "Close it, don't save.",
+])
+def test_these_do_not_forbid_scrolling(words):
+    allowed = Allowed()
+    allowed.hear(words)
+    assert not allowed.barred
+
+
+def test_going_to_the_top_lifts_it():
+    allowed = Allowed()
+    allowed.hear("Don't scroll up.")
+    allowed.hear("Go to the top.")
+    assert not allowed.barred
+
+
+def test_the_runner_refuses_to_scroll():
+    r = Runner.__new__(Runner)
+    r.allowed = Allowed()
+    r.allowed.hear("Stop scrolling up!")
+    assert r.do_scroll(parse("scroll up 10")).status == "fail"
+    assert r.do_press(parse("press pageup")).status == "fail"
+    assert r._no_scroll("down") is None and r._no_scroll("") is None

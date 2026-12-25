@@ -1028,6 +1028,10 @@ class Runner:
         return bool(got) and got in want and not want.startswith(got)
 
     def do_press(self, a: Action) -> Result:
+        way = {"pageup": "up", "pgup": "up", "ctrl+home": "up", "cmd+up": "up",
+               "pagedown": "down", "pgdn": "down", "ctrl+end": "down", "cmd+down": "down"}.get(re.sub(r"[\s_]", "", a.text.lower()), "")
+        if no := self._no_scroll(way):
+            return no
         self._ready()
         self._last_click = None
         before = self.eyes.scene()
@@ -1059,7 +1063,14 @@ class Runner:
             return parts in ({"cmd", "q"}, {"ctrl", "cmd", "q"}, {"cmd", "shift", "q"}) or {"cmd", "delete"} <= parts and bool(win) and win.exe == "Finder"
         return combo in ("alt+f4", "win+l") or combo in ("delete", "shift+delete") and bool(f) and f.role in ("listitem", "treeitem", "cell")
 
+    def _no_scroll(self, way: str) -> Result | None:
+        if way in self.allowed.barred:
+            return Result("fail", f"not done: the user told you not to scroll {way}. Do the task from what is on the screen, or tell them why it needs that")
+        return None
+
     def do_scroll(self, a: Action) -> Result:
+        if no := self._no_scroll(a.text):
+            return no
         self._ready()
         self._last_click = None
         if a.target:
