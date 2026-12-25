@@ -9,6 +9,7 @@ It uses the mouse and keyboard for about a minute each, so leave them alone mean
 from __future__ import annotations
 
 import argparse
+import faulthandler
 import functools
 import http.server
 import os
@@ -197,7 +198,7 @@ def control() -> None:
             runner.browser, runner.closed = [path], (0, "")
             do(f'open "{address}"')
             photo(f"{app} opened")
-            until(lambda: runner._has_text(runner.look(), "Apples"), 10)
+            until(lambda: runner._has_text(runner.look(), "Apples"), 20)
             scene = runner.look()
             check(f"{app}: the page can be read", runner._has_text(scene, "Fruit shop") and any(c.role == "button" and c.name == "Pears" for c in scene.controls), names(scene))
             do('click "Pears"')
@@ -380,8 +381,16 @@ def bar() -> None:
     @part
     def bar_shortcut():
         import Quartz
-        presses = []
+        presses, rounds = [], []
         app.toggle_mic = lambda: presses.append(1)
+        real = Quartz.CGEventSourceFlagsState
+
+        def counted(state):
+            if threading.current_thread() is not me:
+                rounds.append((round(time.perf_counter(), 3), hex(real(state)), Quartz.CGEventSourceKeyState(state, 5)))
+            return real(state)
+        me = threading.current_thread()
+        Quartz.CGEventSourceFlagsState = counted
         for up in (False, True):
             for name in ("ctrl", "option", "g") if not up else ("g", "option", "ctrl"):
                 keys.post(keys.key(keys.KEYS[name], up=up))
@@ -391,6 +400,10 @@ def bar() -> None:
                         state = getattr(Quartz, "kCGEventSourceState" + kind)
                         print("    ", kind, hex(Quartz.CGEventSourceFlagsState(state)), Quartz.CGEventSourceKeyState(state, 5))
         check("Control+Option+G switches the microphone", until(lambda: presses == [1], 1), presses)
+        Quartz.CGEventSourceFlagsState = real
+        if not presses:
+            print("     the shortcut looked", len(rounds), "times:", rounds[:60])
+            faulthandler.dump_traceback(all_threads=True)
 
     @part
     def voice():

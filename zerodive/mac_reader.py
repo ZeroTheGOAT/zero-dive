@@ -65,7 +65,7 @@ def reader(conn) -> None:
 
     from . import mac
     conn.send("ready")
-    awake: set[int] = set()
+    awake: dict[int, tuple[float, float]] = {}      # when each app was first and last asked
 
     def read_all(element) -> dict:
         error, values = AS.AXUIElementCopyMultipleAttributeValues(element, READ, 0, None)
@@ -87,8 +87,11 @@ def reader(conn) -> None:
 
     def wake(pid: int) -> None:
         """Browsers and Electron apps list their controls only for somebody who asks for it."""
-        if pid not in awake and pid > 0:
-            awake.add(pid)
+        now = time.perf_counter()
+        first, last = awake.get(pid, (now, 0.0))
+        # An app that is still starting loses the request, so ask again for a while. Not faster: Chrome waits 2 s after each one.
+        if pid > 0 and (pid not in awake or now - first < 20 and now - last > 4):
+            awake[pid] = first, now
             app = mac.app_element(pid)
             AS.AXUIElementSetAttributeValue(app, "AXManualAccessibility", True)
             if mac.class_name(-pid).startswith("Chrome"):
