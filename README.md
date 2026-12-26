@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Windows-0078D4" alt="Windows">
   <img src="https://img.shields.io/badge/macOS-new-000000?logo=apple&logoColor=white" alt="macOS, new">
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13">
-  <img src="https://img.shields.io/badge/unit_tests-434%2F434-2ea44f" alt="434 of 434 unit tests pass">
+  <img src="https://img.shields.io/badge/unit_tests-465%2F465-2ea44f" alt="465 of 465 unit tests pass">
   <img src="https://img.shields.io/badge/OpenDive_tasks-56%2F56-2ea44f" alt="56 of 56 OpenDive tasks in the latest run">
 </p>
 
@@ -36,6 +36,8 @@ The screenshots show the real app working in real programs, with DeepSeek V4.1 F
 
 - **Does the task.** Opens apps, clicks, types, fills in forms, and handles windows and tabs, by voice or by typing.
 - **Shows you instead.** Circles the button, draws arrows, underlines and writes on the screen, without pressing anything.
+- **Looks before and after a click.** When it clicks something by sight, it checks that the thing is still there, follows it if it moved, and looks again right after. Fast games skip the second look.
+- **Reacts on your PC.** Catching moving things, matching cards, sliding puzzles, snake and dragging through a maze run on your PC without asking the AI at every step.
 - **Checks itself.** Each step is checked, and "done" needs a passed check or a fresh look at the screen.
 - **Ignores what is not for it.** Talk to someone else or play a video, and the AI leaves it alone and goes on with its task.
 - **Gives way to you.** Touch the mouse and it lets go, then carries on when you stop.
@@ -176,13 +178,26 @@ Tasks 51–56 are the challenges. Failed attempts show the time until the wrong 
 
 </details>
 
+### SwoopDive's random test
+
+[SwoopDive](https://github.com/faysaliteng/swoopdive) publishes a test of 30 small web pages drawn at random, and an older ZeroDive did badly on it. We ran the same pages with DeepSeek V4.1 Flash 1214, before and after our fixes.
+
+| Version | Solved | Time on the pages | Wrong clicks | Starts |
+|---|---:|---:|---:|---:|
+| ZeroDive before | 22/30 | 774 s | 173 | 5 |
+| **ZeroDive now, the same draw** | **30/30** | **171 s** | **3** | **1** |
+| **ZeroDive now, a new draw** | **30/30** | **232 s** | **3** | **1** |
+| SwoopDive, from its README | 29/30 | 476 s | 35 | 1 |
+
+A run cost about $0.02. We used pages of this kind to find and fix mistakes, as SwoopDive's author also did, so expect less on other tasks. SwoopDive's result comes from another PC, another draw and Edge; we did not run SwoopDive. [All runs, including one that failed](docs/benchmarks.md#swoopdives-random-test)
+
 ### Other test results
 
 We measured the desktop tasks below on one Windows PC on 24 December 2026 and reran the unit tests on 26 December. The [Mac test runs](https://github.com/ZeroTheGOAT/zero-dive/actions/workflows/mac.yml) cover installation, real apps, keyboard shortcuts and the ZeroDive bar on Apple silicon and Intel.
 
 | Test | Result |
 |---|---|
-| Unit tests | 434/434 |
+| Unit tests | 465/465 |
 | Earlier runs on [OpenDive](https://github.com/elreco/opendive)'s desktop tasks | 55/56, then 56/56 with a median of 4.8 s |
 | [Opensky](https://github.com/saadkamal/opensky/blob/main/docs/desktop-benchmarks.md)'s 23 everyday tasks, real model | 17/22, then after fixes 20/23 and 19/23 |
 | Clicking 100 web buttons by name | 100/100 |
@@ -216,7 +231,7 @@ ZeroDive checks for changes on your computer. By default, it asks the operating 
 ## Limits
 
 - ZeroDive supports Windows and macOS. The Windows benchmarks used a single display. Multi-monitor setups are unverified.
-- Slower than Skydive at things that move, such as games and video: each look and decision takes about 2 seconds.
+- It reacts quickly only to what it has a built-in skill for, such as catching coloured shapes. For everything else that moves, each look and decision takes 1 to 2 seconds. Rhythm games such as osu! are not supported.
 - Voice is English only, and has not been tested with real people, accents or a noisy room.
 - On Windows, it cannot control programs running as administrator. On macOS, it needs [Accessibility and Screen Recording permissions](docs/mac.md#2-allow-it-to-help-you).
 

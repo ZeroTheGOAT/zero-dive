@@ -9,6 +9,7 @@ A small bar opens at the top of the screen with the microphone on. Drag it anywh
 - "Draw a circle around the dog", "make it blue and thicker", "underline that title", "draw an arrow from this to that", "write hello on the screen", "clear the drawings". It can point at things that are only part of a picture.
 - "Okay, press it for me." It remembers the whole chat, every request and step, until you say "new chat" (or right-click the bar) or close it.
 - "Play this game with me", then "faster", "not there, further north". It keeps a goal until all of it is finished, and your next words go on with it. When you ask for something else, close its window or say stop, the goal is over and it does not go back to it by itself. It looks at the pictures, turns and zooms a map or globe with the mouse, and decides by itself instead of asking you.
+- "Find all the pairs", "drag the ball through the maze", "click every red circle as soon as it shows up", "put these in order". It gives such things to a quick helper on your PC, which does not ask the AI at every step.
 - "Place the mouse on the taskbar", "on the minimize button of Notepad", "in the top right corner", "a bit to the left". It moves the mouse there and does not click. A taskbar that hides itself comes up.
 - "Minimize this", "close Notepad", "close this tab". It clicks the window's own button with the mouse, and asks Windows directly only when that does not work.
 - "Stop."

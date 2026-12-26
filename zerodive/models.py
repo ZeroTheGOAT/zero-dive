@@ -378,26 +378,32 @@ class Model:
         SETTINGS.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     def stream(self, system: str, text: str, image: str = "", max_tokens: int = 1200, tries: int = 4,
-               earlier: list[tuple[str, str]] = (), think: bool = True) -> Iterator[str]:
+               earlier: list[tuple[str, str]] = (), think: bool = True, deep: bool = False) -> Iterator[str]:
         """Yield the reply as it is written. Closing the generator stops the request. `earlier`: older pictures, each with a few words.
-        Without `think` it answers at once, where the model can do that, whatever effort was chosen."""
-        quick = bool(self.quick) and not think
+        Without `think` it answers at once, where the model can do that, whatever effort was chosen. `deep`: this once it thinks, also when
+        thinking is off."""
+        quick, room, extra = bool(self.quick) and not think and not deep, 0, {}
+        if deep and self.effort in ("", "none") and "low" in (["low"] if self.levels is None else self.levels):
+            extra, room = {k: v for k, v in self._switches(PROVIDERS[self.provider], "low").items() if k in ("reasoning", "reasoning_effort", "thinking")}, 2 * ROOM["low"]
         content: object = text
         if image:
             content = [{"type": "text", "text": text}]
             for words, picture in [*earlier, ("The screen now:" if earlier else "", image)]:
                 content += [{"type": "text", "text": words}] if words else []
                 content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + picture}})
-        body = {"model": self.name, "stream": True, "max_tokens": max_tokens if quick else self._length(max_tokens), "stream_options": {"include_usage": True},
+        body = {"model": self.name, "stream": True, "max_tokens": max_tokens if quick else self._length(max_tokens + room), "stream_options": {"include_usage": True},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
         self.timing = t = Timing()
         for attempt in range(4):
             started, got_text, ended = time.perf_counter(), False, ""
             last = attempt >= tries - 1
             try:
-                with self.http.stream("POST", self.url + "/chat/completions", json={**body, **(self.quick if quick else self.extra)}) as r:
+                with self.http.stream("POST", self.url + "/chat/completions", json={**body, **(self.quick if quick else self.extra), **extra}) as r:
                     if r.status_code >= 400:
                         problem = r.read().decode("utf-8", "replace")[:400]
+                        if r.status_code in (400, 422) and extra and attempt < 3:
+                            extra, tries = {}, max(tries, attempt + 2)       # it cannot think, so it answers as always
+                            continue
                         if r.status_code in (400, 422) and quick and attempt < 3 and re.search("reason|thinking", problem, re.I):
                             self.quick, quick = None, False          # it cannot answer without thinking
                             body["max_tokens"] = self._length(max_tokens)
@@ -446,6 +452,9 @@ class Model:
                     if ended == "length" and not got_text and self.quick and not quick and attempt < 3:
                         quick, body["max_tokens"] = True, max_tokens     # it thought until its reply was full: once more, without
                         tries = max(tries, attempt + 2)
+                        continue
+                    if ended == "length" and not got_text and extra and attempt < 3:
+                        extra, tries = {}, max(tries, attempt + 2)
                         continue
                     if ended == "length" and not got_text:
                         raise ModelError("the model used up its whole reply on thinking. Choose a lower thinking effort")

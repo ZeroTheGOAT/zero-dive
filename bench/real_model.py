@@ -17,7 +17,7 @@ from zerodive import agent as agent_module  # noqa: E402
 from zerodive import models, win32  # noqa: E402
 
 full = agent_module.describe
-agent_module.describe = lambda scene, limit=300: re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", full(scene, limit))
+agent_module.describe = lambda scene, limit=300, **more: re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", full(scene, limit, **more))
 
 
 def main() -> int:

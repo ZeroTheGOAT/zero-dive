@@ -137,7 +137,7 @@ def main() -> int:
         else:
             models.load_env()
             full = agent_module.describe
-            agent_module.describe = lambda scene, limit=300: re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", full(scene, limit))
+            agent_module.describe = lambda scene, limit=300, **more: re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", full(scene, limit, **more))
             model = models.Model()
             model.warm()
             steps, asked = [], []
