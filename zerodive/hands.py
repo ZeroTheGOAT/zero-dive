@@ -310,22 +310,38 @@ class Hands:
                 keys.post(there, keys.button(button, False, x, y, i + 1))      # also when the user stops us now
             self._forget_buttons()       # these presses were ours
 
-    def drag(self, x1: int, y1: int, x2: int, y2: int) -> None:
-        with self._working_at((x1, y1), (x2, y2)):
+    def keep_down(self, x: int, y: int, seconds: float) -> None:
+        """Keep the button down for so long. Esc and "stop" let go of it at once."""
+        with self._working_at((x, y)):
+            self.move(x, y)
+            self.sleep(0.012)
+            self._send(self._at(x, y), keys.button("left", True, x, y))
+            try:
+                self.sleep(seconds)
+            finally:
+                keys.post(self._at(x, y), keys.button("left", False, x, y))
+                self._forget_buttons()
+
+    def drag(self, x1: int, y1: int, x2: int, y2: int, *through: tuple[int, int]) -> None:
+        """From the first place to the second, by way of the places in `through`."""
+        with self._working_at((x1, y1), *through, (x2, y2)):
             self.move(x1, y1)
             self.sleep(0.03)
             self._send(self._at(x1, y1), keys.button("left", True, x1, y1))
             end = x1, y1
             try:
-                steps = max(8, int(max(abs(x2 - x1), abs(y2 - y1)) / 40))
-                for i in range(1, steps + 1):
-                    x, y = x1 + (x2 - x1) * i // steps, y1 + (y2 - y1) * i // steps
-                    keys.pin(x, y)
-                    self._send(self._at(x, y))
-                    self.on_move(x, y)
-                    self.sleep(0.01)
+                for x2, y2 in (*through, (x2, y2)):
+                    x1, y1 = end
+                    far = max(abs(x2 - x1), abs(y2 - y1))
+                    steps = max(2, int(far / 14)) if through else max(8, int(far / 40))        # around corners in small steps
+                    for i in range(1, steps + 1):
+                        x, y = x1 + (x2 - x1) * i // steps, y1 + (y2 - y1) * i // steps
+                        keys.pin(x, y)
+                        self._send(self._at(x, y))
+                        self.on_move(x, y)
+                        self.sleep(0.01)
+                    end = x2, y2
                 self.sleep(0.04)
-                end = x2, y2
             finally:
                 keys.post(self._at(*end), keys.button("left", False, *end))
                 self._forget_buttons()

@@ -76,7 +76,7 @@ CASES = [  # kind, what the user says, what they answer when asked, the button t
 def main() -> int:
     models.load_env()
     full = agent_module.describe
-    agent_module.describe = lambda scene, limit=300: re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", full(scene, limit))
+    agent_module.describe = lambda scene, limit=300, **more: re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", full(scene, limit, **more))
     folder, model, eyes, hands, results, kids = Path(tempfile.mkdtemp(prefix="zerodive-save-")), models.Model(), Eyes(), Hands(), [], []
     model.warm()
     wait_for_idle()

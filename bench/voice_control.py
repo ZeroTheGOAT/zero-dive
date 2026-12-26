@@ -29,7 +29,7 @@ REAL = "--real" in sys.argv
 def main() -> int:
     if REAL:
         full = agent_module.describe  # titles of the user's other windows are not sent in a test
-        agent_module.describe = lambda scene, limit=300: re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", full(scene, limit))
+        agent_module.describe = lambda scene, limit=300, **more: re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", full(scene, limit, **more))
         models.load_env()
     else:
         server = ThreadingHTTPServer(("127.0.0.1", 0), Fake)

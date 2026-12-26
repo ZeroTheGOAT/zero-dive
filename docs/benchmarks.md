@@ -25,6 +25,28 @@ Each assistant ran one unscored warm-up, then attempted each task once with a 60
 
 These synthetic tasks helped us tune ZeroDive. The results describe one Windows run with different input methods and timing boundaries. They do not measure voice control, accessibility, macOS or performance on unfamiliar tasks.
 
+## SwoopDive's random test
+
+[SwoopDive](https://github.com/faysaliteng/swoopdive) has 30 small web pages, drawn from a seed: forms, moving targets, memory games, puzzles, mazes. The pages judge themselves. `bench/random_pages.py` runs them unchanged, at a fixed version, with real mouse and keyboard.
+
+Measured on 26 December 2026 with DeepSeek V4.1 Flash 1214 through OpenRouter, reasoning off, one run per row:
+
+| Run | Solved | Time on the pages | Wrong clicks | Starts | Cost |
+|---|---:|---:|---:|---:|---:|
+| Before the changes, draw `base-1` | 22/30 | 774 s | 173 | 5 | $0.119 |
+| New version, first full run, draw `full-1` | 30/30 | 261 s | 14 | 1 | $0.019 |
+| New version, draw `base-1` | 30/30 | 171 s | 3 | 1 | $0.013 |
+| New version, draw `final-2` | 10/30 | | 0 | 30 | $0.097 |
+| The same with a guard against closing its window, draw `final-3` | 30/30 | 232 s | 3 | 1 | $0.016 |
+
+In `final-2` the model gave a wrong number, which was the X of the test window, and ZeroDive closed it on page 11. It now refuses that unless you asked to close something. After `final-3` we also changed how it plays the card game, and did not repeat the full run.
+
+We used pages of this kind to find and fix mistakes, so these numbers say little about unfamiliar tasks. SwoopDive's README reports 29/30 in 476 s with 35 wrong clicks for itself with the same model. That was another PC, another draw and Edge instead of Chrome, and we did not run SwoopDive.
+
+`bench/random_paths.py` draws ways that were never seen before (curves, spirals and mazes) and fails a drag at the first touch of a wall. ZeroDive did 54 of 54 on three draws, in 1.5 to 5 s each. The ball and the goal were given to it, so no AI model took part.
+
+On five new boards of the card game it took 4 to 7 s each, without a wrong click. In a chimp test on humanbenchmark.com the same day it passed 21 numbers on its second try; the first ended at 21 after three strikes.
+
 ## Other Windows benchmarks
 
 Measured on one Windows PC on 24 December 2026 unless otherwise noted.
@@ -37,7 +59,7 @@ No real AI model was used for this first table. Clicks and typing are scored by 
 | Click 40 positions, within 2 px | 40/40 | 602 ms, including the same |
 | Type into 20 fields, with Hindi, Japanese and emoji | 20/20 | 202 ms |
 | Dead, greyed out, duplicated, missing, moving and late buttons, and a password field | 8/8 handled correctly | |
-| Calculator sums, all by clicking | 5/5 | 1.0 s per sum |
+| Calculator sums, all by clicking | 5/5 | 1.0 s per sum; 2.3 to 2.5 s on 26 December, with the old and the new version |
 | 569 characters into Notepad | exact | 96 ms |
 | Full loop with a stand-in model | 18/18 | |
 | Drawings in the right place, following a moved window (`marks_test.py`) | 19/19 | |
@@ -89,6 +111,8 @@ These tests take over the mouse after the PC has been idle for 15 seconds. The f
 .venv\Scripts\python bench\voice_test.py
 .venv\Scripts\python bench\voice_control.py
 .venv\Scripts\python bench\windows_test.py
+.venv\Scripts\python bench\random_pages.py
+.venv\Scripts\python bench\random_paths.py
 .venv\Scripts\python bench\skydive_tasks.py everyday
 .venv\Scripts\python bench\skydive_tasks.py desktop
 ```

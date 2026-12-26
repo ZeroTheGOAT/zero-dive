@@ -144,7 +144,8 @@ def _reader(conn) -> None:
             return default
         return default if v is None or not isinstance(v, (str, int, float, bool, tuple)) else v
 
-    def walk(hwnd: int, limit: int, out: list) -> bool:
+    def walk(hwnd: int, limit: int, out: list, whole: bool = False) -> bool:
+        """`whole`: also what is scrolled out of sight."""
         root = uia.ElementFromHandleBuildCache(hwnd, cache)
         stack, seen = [root], 0
         while stack:
@@ -156,7 +157,7 @@ def _reader(conn) -> None:
             if kids:
                 stack.extend(kids.GetElement(i) for i in range(kids.Length - 1, -1, -1))
             r = el.CachedBoundingRectangle
-            if r.right - r.left < 2 or r.bottom - r.top < 2 or el.CachedIsOffscreen:
+            if not whole and (r.right - r.left < 2 or r.bottom - r.top < 2 or el.CachedIsOffscreen):
                 continue
             role = ROLES.get(el.CachedControlType, "")
             if not role:
@@ -182,7 +183,7 @@ def _reader(conn) -> None:
         truncated, ok = False, True
         for i, hwnd in enumerate(hwnds):
             try:
-                truncated |= walk(hwnd, limit, out)
+                truncated |= walk(hwnd, abs(limit), out, limit < 0)
             except Exception:
                 ok = ok and i > 0  # only the main window failing makes the scene unreadable
         conn.send((token, out, truncated, ok))
@@ -251,6 +252,7 @@ class Screen:
         self._cam = None
         self._last: np.ndarray | None = None
         self._origin = (0, 0)
+        self.shown: np.ndarray | None = None     # the pixels of the last screenshot for the model
         import mss
         self._mss = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
         if not MAC and len(self._mss.monitors) == 2:  # one real monitor: the fast path covers everything
@@ -303,6 +305,7 @@ class Screen:
     def jpeg(self, rect: desktop.Rect, max_edge: int = 1280, quality: int = 80) -> tuple[str, tuple[int, int], desktop.Rect]:
         from PIL import Image
         img, actual = self.crop(rect)
+        self.shown = img
         im = Image.fromarray(img)
         if max(im.size) > max_edge:
             im.thumbnail((max_edge, max_edge), Image.Resampling.BILINEAR)
@@ -388,6 +391,11 @@ class Eyes:
 
     def close(self) -> None:
         self.reader.close()
+
+    def whole(self, hwnd: int) -> list[Control]:
+        """Everything in the window with a name, also what is scrolled out of sight. A Mac tells only about what is in sight."""
+        got = self.reader.read([hwnd], 4.0, 6000 if MAC else -6000)
+        return [Control(id=n, **c) for n, c in enumerate(got[0], 1)] if got else []
 
     def scene(self, timeout: float = 0.6, hwnd: int = 0) -> Scene:
         """The window in front, or the given one."""

@@ -5,14 +5,18 @@ import re
 from dataclasses import dataclass, field
 
 VERBS = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "turn", "hover", "wait",
-         "expect", "mark", "draw", "write", "erase", "undo", "look", "goal", "say", "ask", "ignore", "done"}
+         "expect", "mark", "draw", "write", "erase", "undo", "look", "goal", "say", "ask", "ignore", "done",
+         "catch", "hold", "set", "watch", "read", "steer", "think", "arrange", "slide", "pairs", "follow"}
 ALIASES = {"dblclick": "doubleclick", "double_click": "doubleclick", "right_click": "rightclick", "key": "press",
            "hotkey": "press", "launch": "open", "activate": "focus", "screenshot": "look", "answer": "done",
            "finish": "done", "point": "mark", "sketch": "draw", "clear": "erase", "minimise": "minimize", "maximise": "maximize", "quit": "close",
-           "exit": "close", "move": "hover", "mousemove": "hover"}
+           "exit": "close", "move": "hover", "mousemove": "hover", "longpress": "hold", "chase": "catch", "select": "set", "choose": "set", "record": "watch", "sort": "arrange", "reorder": "arrange"}
+# What a painted thing may be called: click "red circle", catch blue squares 12
+THING = re.compile(r"(?:the |a |every |all )*(?:(?:moving|small|big|bright) )*(red|orange|yellow|green|cyan|blue|purple|violet|pink|magenta|brown|black|gr[ae]y)"
+                   r"(?:[ -](circle|disc|disk|ball|dot|box|square|rectangle|shape|thing|one|blob|button|area|field|apple|snake|target)s?)?", re.I)
 _TOKEN = re.compile(r'"((?:[^"\\]|\\.)*)"|#(\d+)|(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)|(=+|[^\s"#=]+|\S)')
 _ROLES = {"button", "checkbox", "combobox", "edit", "link", "listitem", "menuitem", "radio", "slider", "spinner",
-          "tab", "treeitem", "cell", "document", "text", "image", "header", "seen", "taskbar", "minimize", "maximize", "close"}
+          "tab", "treeitem", "cell", "document", "text", "image", "header", "seen", "taskbar", "minimize", "maximize", "close", "shape"}
 _PLACES = re.compile(r"\b(?:(top|bottom|upper|lower)[\s-]*(left|right)|(top|bottom|left|right|middle|cent(?:er|re)|lowest|highest|upper|lower)|(task[\s-]?bar|dock))\b", re.I)
 
 
@@ -73,6 +77,10 @@ def place_named(words: str) -> str:
     return "taskbar" if m[4] else f"{name(m[1])} {name(m[2])}" if m[1] else name(m[3])
 
 
+def colour_of(word: str) -> str:
+    return {"grey": "gray", "violet": "purple", "magenta": "pink"}.get(word.lower(), word.lower())
+
+
 def _unescape(s: str) -> str:
     return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), s)
 
@@ -107,6 +115,9 @@ def _target(tokens: list, verb: str) -> Target:
         return Target(name=colour, role="dot", point=near[1])
     if len(tokens) > 1 and tokens[0][0] == "word" and tokens[0][1].lower() in _ROLES and tokens[1][0] == "str":
         role = tokens.pop(0)[1].lower()
+    if len(tokens) > 1 and tokens[0][0] == tokens[1][0] == "word" and (m := THING.fullmatch(f"{tokens[0][1]} {tokens[1][1]}")) and m[2]:
+        del tokens[:2]                       # click red circle, without the quotes
+        return Target(name=m[0], role="shape")
     if not tokens or tokens[0][0] == "word":
         raise BadLine(f'{verb} needs a target such as #4, "Save" or 640,360')
     kind, value = tokens.pop(0)
@@ -205,9 +216,62 @@ def parse(line: str) -> Action | None:
         return Action(verb, target=_target(tokens, verb), amount=slow, raw=raw)
     if verb in ("click", "doubleclick", "rightclick"):
         first = _target(tokens, verb)
-        rest_ids = [t for t in tokens if t[0] != "word"]
-        many = verb == "click" and first.id is not None and rest_ids and all(t[0] == "id" for t in rest_ids)     # click #7 #4 #9
-        return Action(verb, target=first, more=tuple(Target(id=t[1]) for t in rest_ids) if many else (), raw=raw)
+        rest = [t for t in tokens if t[0] != "word"]
+        many = verb == "click" and (first.id is not None or first.point and first.role != "dot") and all(t[0] in ("id", "point") for t in rest)
+        # click #7 #4 #9 | click 100,200 300,200
+        return Action(verb, target=first, more=tuple(Target(id=v) if k == "id" else Target(point=v) for k, v in rest) if many else (), raw=raw)
+    if verb == "catch":                      # catch red circle 12
+        m = THING.search(rest)
+        if not m:
+            raise BadLine("catch needs a colour, such as catch red circle 12")
+        number = re.search(r"\b(\d+)\b", rest)
+        return Action(verb, text=colour_of(m[1]), amount=min(int(number[1]), 100) if number else 0, raw=raw)
+    if verb == "steer":                      # steer green -> red 5
+        found = [colour_of(m[1]) for m in THING.finditer(rest)]
+        if len(found) < 2:
+            raise BadLine("steer needs two colours, such as steer green -> red 5")
+        number = re.search(r"\b(\d+)\b", rest)
+        return Action(verb, words=(found[0], found[1]), amount=min(int(number[1]), 50) if number else 1, raw=raw)
+    if verb == "hold":                       # hold "Record" 2.5
+        first = _target(tokens, verb)
+        number = next((float(t[1]) for t in tokens if t[0] == "word" and re.fullmatch(r"\d+(?:\.\d+)?", t[1])), 1.0)
+        return Action(verb, target=first, amount=int(min(number, 30) * 1000), raw=raw)
+    if verb == "set":                        # set #5 37 | set "Town" "Oslo" | set #3 on
+        first = _target(tokens, verb)
+        value = next((t[1] for t in tokens if t[0] == "str"), None)
+        if value is None:
+            value = " ".join(t[1] for t in tokens if t[0] == "word" and t[1].lower() not in ("to", "=", "is", "at"))
+        if not value:
+            raise BadLine('set needs a value, such as set #5 37 or set "Town" "Oslo"')
+        return Action(verb, target=first, text=str(value), raw=raw)
+    if verb == "watch":                      # watch 10
+        number = re.search(r"\d+(?:\.\d+)?", rest)
+        return Action(verb, amount=int(min(float(number.group()), 60) if number else 10), raw=raw)
+    if verb == "pairs":                      # pairs #9 #10 #11 #12 | pairs 100,200 220,200 ...
+        cards = []
+        while any(t[0] in ("id", "point") for t in tokens):
+            cards.append(_target(tokens, verb))
+        if len(cards) < 4 or len(cards) % 2:
+            raise BadLine("pairs needs every card, an even number of them, such as pairs #9 #10 #11 #12")
+        return Action(verb, more=tuple(cards), raw=raw)
+    if verb == "follow":                     # follow "blue circle" -> "green box"
+        return Action(verb, target=_target(tokens, verb), target2=_target(tokens, verb), raw=raw)
+    if verb == "arrange":                    # arrange #4 #7 #5
+        things = []
+        while any(t[0] in ("id", "str") for t in tokens):
+            things.append(_target(tokens, verb))
+        if len(things) < 2:
+            raise BadLine("arrange needs all the things in the wanted order, such as arrange #4 #7 #5")
+        return Action(verb, more=tuple(things), raw=raw)
+    if verb == "slide":                      # slide 1 2 3 4 5 6 7 8 -
+        names = tuple(rest.replace('"', " ").replace(",", " ").split())
+        if sum(n == "-" for n in names) != 1 or len(set(names)) != len(names) or len(names) not in (4, 6, 8, 9, 12, 15, 16):
+            raise BadLine("slide needs every tile in the wanted order, row by row, with - for the gap, such as slide 1 2 3 4 5 6 7 8 -")
+        return Action(verb, words=names, raw=raw)
+    if verb == "read":
+        return Action(verb, raw=raw)
+    if verb == "think":
+        return Action(verb, text=rest.strip().strip('"'), raw=raw)
     if verb == "type":
         strings = [i for i, t in enumerate(tokens) if t[0] == "str"]
         if not strings:
@@ -251,8 +315,10 @@ def parse(line: str) -> Action | None:
         number = next((int(x) for x in words if x.isdigit()), 1)
         return Action(verb, text=direction, amount=max(1, min(number, 8)), raw=raw)
     if verb == "drag":
-        first = _target(tokens, verb)
-        return Action(verb, target=first, target2=_target(tokens, verb), raw=raw)
+        stops = [_target(tokens, verb), _target(tokens, verb)]
+        while any(t[0] in ("id", "point", "str") for t in tokens):       # drag 10,20 -> 90,20 -> 90,80: around corners, without letting go
+            stops.append(_target(tokens, verb))
+        return Action(verb, target=stops[0], target2=stops[-1], more=tuple(stops[1:-1]), raw=raw)
     if verb == "wait":
         if tokens and tokens[0][0] == "str":
             longest = next((int(t[1]) for t in tokens[1:] if t[0] == "word" and t[1].isdigit()), 0)   # wait "Finished" 30

@@ -18,7 +18,7 @@
 ## Limits
 
 - **Barely measured yet:** how often a real model picks the right action. That decides whether it feels as good as Skydive.
-- It cannot react to moving things, such as games or video, as fast as Skydive: each look and decision takes about 2 seconds. It plays a guessing game such as Cam Guesser by itself, but how good the guesses are depends on the model.
+- It reacts quickly only to moving things it has a built-in skill for, such as coloured shapes. For everything else, such as most games or video, each look and decision takes 1 to 2 seconds. It plays a guessing game such as Cam Guesser by itself, but how good the guesses are depends on the model.
 - Apps that hide their controls fall back to screenshots, which are slower and depend on the model's eyesight.
 - Tested only at 125% scaling on one screen.
 - It cannot control programs running as administrator.

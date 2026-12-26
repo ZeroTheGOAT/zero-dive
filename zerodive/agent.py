@@ -34,7 +34,7 @@ type "text"          into the focused field; \\n presses Enter
 type #7 "text"       click that field first; a one-line field is replaced
 press ctrl+s         any key or combination; "press down 3" repeats it
 scroll down 5        or up, left, right; "scroll down 5 #9" scrolls inside a control
-drag #3 -> #8
+drag #3 -> #8        also through more places without letting go, to follow a way around corners: drag 80,60 -> 700,60 -> 700,220 -> #9
 hover #12            moves the mouse there without clicking. Also: hover "Save", hover seen "the red car". End with slowly to move slowly
 hover taskbar        the mouse onto the taskbar; hover taskbar "Brave" onto its button there
 hover minimize "window title"   onto that window's minimize button; hover maximize "window title" and hover close "window title" are its other two
@@ -54,6 +54,18 @@ undo                 takes back what your last request changed, all steps of it
 expect "text"        checks that the text is on screen
 expect "Lunch" by "Friday"   checks that it stands in the row or column with that label. When you moved something, check it like this
 expect #7 = "text"   checks a field; also: expect window "title", expect gone "text"
+click "blue circle"  a plain coloured thing that is only painted, by its colour; on the list these are called shape. Also: drag "red box" -> #8
+catch red 12         clicks every red thing the moment it shows up, also when it moves or jumps, until 12 are hit; without a number until no more come. For anything that appears, moves or is there only briefly: this PC does it itself, far quicker than you could with click
+hold #5 2.5          keeps the mouse button down on it for 2.5 seconds, then lets go
+set #5 37            brings a slider to 37. Also: set "Town" "Oslo" chooses from a list, set #3 on ticks a checkbox
+watch 20             writes down for up to 20 seconds what lights up, appears or changes, and in which order, and then tells you. For a sequence to remember
+read                 all the words of the window, also those further down that one would have to scroll to, such as a long table
+steer green -> red 5   plays snake with the arrow keys: leads the green one to the red thing, 5 times
+arrange #9 #7 #12 #8   drags things that stand in one row or column into this order; name all of them, the one that belongs on top (or at the left) first
+pairs #9 #10 #11 #12   plays the memory game: turns the cards over two at a time, remembers them and matches them all. Name every card; x,y for cards that are only painted
+follow "blue circle" -> "green box"   drags the first thing to the second along the way that is painted between them, around every bend and without touching the walls. For mazes, tracks and curves: this PC finds the way itself
+slide 1 2 3 4 5 6 7 8 -   solves a sliding puzzle: every tile as it should stand in the end, row by row, with - for the gap
+think "what"         takes more time for your next step, for a sum, a riddle or a puzzle that needs working out
 look                 asks for a screenshot, when the list is not enough
 goal "..."           what you keep working on until it is finished, see the rules
 say "words"          tells the user something while you go on working
@@ -103,6 +115,11 @@ look
 - "Press it" means exactly one click on the thing the chat is about, then done. Nothing before it.
 - A #number is only a place in the list below. It has nothing to do with numbers in the task or in names: for "item 17" write click "Item 17".
 - After something opens or the page changes, use names.
+- A click by sight, at x,y or on something painted, ends your reply: the place is checked right before the click, and you are shown how it looks right after it. Lines behind it are not done. When speed counts and you know all the places, write them in one line, which is done without looking in between: click 120,80 300,80 480,80.
+- (showed "falcon") behind a button: that is what it turned into when you clicked it before, such as a card that lies face down again. For a game of finding pairs do not click the cards yourself: use pairs with all the cards.
+- To put cards or list entries in order, use arrange, and never single drags. For a sliding puzzle use slide with the order wanted in the end.
+- "painted red" behind a text is the colour of its letters, whatever the word says.
+- When a page gives you one task after the other, do each one as its text says, and only what it says; when the page is gone, its task is over.
 - When you cannot know what a click will bring, write look after it, not wait or expect with words you made up.
 - End with an expect that proves the task worked, then done. Expect the real outcome, not a side effect, and only text you are sure of: never work out a long number yourself, read it from the next screen.
 - If a line fails you get a new screen and the reason. Try a different way; never repeat what failed.
@@ -137,8 +154,9 @@ REPEAT_WITHIN = 300      # seconds in which the same words mean "that did not wo
 STOPPED = "stopped by the user"
 NEW_WORDS, NEW_CHAT_ASKED, NO_REQUEST = "the user said something new", "the user started a new chat", "that was no request"
 NOT_MEANT = "that was not meant for ZeroDive"
-ACTING = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "turn", "hover", "undo"}
-ONE_STEP = {"click", "press", "scroll", "turn"}
+ACTING = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "turn", "hover", "undo",
+          "catch", "hold", "set", "steer", "arrange", "slide", "pairs", "follow"}
+ONE_STEP = {"click", "press", "scroll", "turn", "hold", "set"}
 _POLITE = re.compile(r"^(?:(?:uh+|um+|ah+|oh|okay|ok|so|hey|hi|zero[\s-]?dive|please|now|and|then|just|can you|could you|would you|will you|"
                      r"i want you to|i want to)\b[\s,.]*)+", re.I)
 _TAIL = re.compile(r"(?:[\s,]+(?:please|for me|now|right now))+$", re.I)
@@ -299,12 +317,23 @@ def describe(scene: Scene, limit: int = 300, image: bool = False) -> str:
     chosen = {c.id for c in keep}
     shown = {c.name for c in keep}
     room = limit - len(keep) + 60
+    places: dict[str, list] = {}
+    shapes = [c for c in scene.controls if c.role == "shape"]
     for c in scene.controls:
         if room <= 0:
             break
-        if c.id not in chosen and c.name and c.name not in shown and c.role in ("text", "image", "custom", "group"):
+        if c.role == "shape":
+            chosen.add(c.id)
+        elif c.role == "text" and any(s.name.endswith(f" with {c.name}") and s.rect[0] <= c.center[0] < s.rect[2] and s.rect[1] <= c.center[1] < s.rect[3] for s in shapes):
+            continue                         # the letter on a disc: the disc is on the list, with its letter
+        elif c.id not in chosen and c.name and c.role in ("text", "image", "custom", "group"):
+            if c.name in shown:              # the same words at up to two other places, but not a wrapper around them
+                same = places.get(c.name, [])
+                if c.role != "text" or not 0 < len(same) < 3 or any(c.rect[0] < r[2] and r[0] < c.rect[2] and c.rect[1] < r[3] and r[1] < c.rect[3] for r in same):
+                    continue
             chosen.add(c.id)
             shown.add(c.name)
+            places.setdefault(c.name, []).append(c.rect)
             room -= 1
     out = [f'Window in front: "{scene.window.title[:120]}" ({scene.window.exe})']
     others = [w.title[:50] for w in desktop.windows() if w.hwnd != scene.window.hwnd and w.cls != "Progman"][:8]
@@ -385,10 +414,11 @@ def remember(chat: list[Turn], detailed: int = 240_000, brief: int = 120_000) ->
 
 
 class Agent:
-    MAX_TURNS = 25
+    MAX_TURNS = 40
     MAX_SHOTS = 8                        # screenshots it remembers
     QUICK_SHOTS = 3                      # and how many of them go along with a quick step; each one costs time and money
-    MAX_TURNS_GOAL = 80                  # a game has many rounds
+    MAX_TURNS_GOAL = 300                 # a game has many rounds
+    MOST_LINES = 60                      # so many of the last steps are told again; older ones only cost time
 
     def __init__(self, model: Model | None, eyes: Eyes, hands: Hands, confirm=None, ask=None, show=print, overlay=None, say=None):
         self.model, self.eyes, self.hands = model, eyes, hands
@@ -647,6 +677,7 @@ class Agent:
         system = SYSTEM.replace("{coords}", COORDS[self.model.scale] + (", y first" if self.model.swap else "")) + (BLIND if self.screen_reader else "")
         want_image, failures, note, turns = self._must_see, 0, "", 0
         self._must_see = False
+        told, deep = "", False        # a longer text for the next step only; think it over
         settle = False                # wait until the window stands still before the next step
         checked = asked = False       # it was reminded of the goal and has done nothing since; it was told to decide for itself
         while turns < (self.MAX_TURNS_GOAL if self._pursuing else self.MAX_TURNS):
@@ -671,16 +702,17 @@ class Agent:
             # An ordinary step sees only the screen now: earlier pictures cost time and money, and look brings them.
             earlier = self._earlier(self.MAX_SHOTS if think else self.QUICK_SHOTS) if image and needed else []
             more = bool(self.shots) and not earlier
-            text = self._prompt(self.task, scene, note, bool(image), bool(earlier))
+            text = self._prompt(self.task, scene, note + (f"\n{told}" if told else ""), bool(image), bool(earlier))
             if image:
                 self._keep(image, scene)
             self.out.calls += 1
-            want_image, note = False, ""
+            want_image, note, told = False, "", ""
+            extra, deep = {"deep": True} if deep else {}, False
             proven = True     # the model is looking at the current screen, so it may judge it
             acted = failed = other = False
             blind = 0         # lines in a row that an app without controls has not answered
             wrote: list[str] = []
-            stream = self.model.stream(system, text, image, earlier=earlier, think=think)
+            stream = self.model.stream(system, text, image, earlier=earlier, think=think, **extra)
             try:
                 for line in lines(stream):
                     self.hands.check()
@@ -737,6 +769,10 @@ class Agent:
                         if image and not acted and not more or not self.model.vision:
                             note, failed = 'look brings nothing new: what you see is the screen right now. If it shows that the task is finished, write done "short answer". If not, act on it, or ask the user', True
                         break
+                    if action.verb == "think":
+                        deep = True
+                        note = "Now take your time and work it out" + (f": {action.text[:300]}" if action.text else "") + ". Then reply with actions only"
+                        break
                     if action.verb == "say":
                         self.say(action.text)
                         self.out.history.append(f'told the user "{action.text[:1000]}"')
@@ -785,6 +821,11 @@ class Agent:
                     if not result.go_on:
                         failed, want_image = True, want_image or result.look
                         break
+                    if result.tell or result.after:      # it was done by sight, or brought something to read: look before anything else is done
+                        told, settle, want_image = result.tell, True, result.after == "picture" and self.model.vision
+                        if not told:
+                            note = "This is how it looks right after that" + (". Lines after it were not done" if result.after == "picture" else "")
+                        break
                     blind = blind + 1 if result.status == "weak" and self.model.vision and hides(scene) else 0
                     if blind >= 12 or blind >= 6 and _FINISHES.match(action.raw):
                         want_image = True
@@ -817,7 +858,8 @@ class Agent:
         if not wanted:
             return ""
         data, size, rect = self.eyes.screen.jpeg(scene.window.rect, 1600)      # small text and small pictures need the detail
-        self.runner.view = View(rect, size, self.model.scale, self.model.swap)
+        shown = getattr(self.eyes.screen, "shown", None)
+        self.runner.view = View(rect, size, self.model.scale, self.model.swap, shown)
         return data
 
     def _keep(self, image: str, scene: Scene) -> None:
@@ -865,6 +907,8 @@ class Agent:
         if self.runner.allowed.barred:
             task += f"\n(The user does not want you to scroll {' or '.join(sorted(self.runner.allowed.barred))}. That is blocked until they ask for it themselves)"
         screen = describe(scene, image=image)
+        if self.runner.twins:
+            screen += "\nCards you have turned over: " + self.runner.twins
         if self.runner.marks:
             screen += "\nYour drawings on the screen now: " + self.runner.drawings()
         if self.shots and self.model.vision:
@@ -873,5 +917,7 @@ class Agent:
         goal = f"{self.goal} ({self.goal_state})" if self.goal else ""
         if image and self.runner.view and self.runner.view.scale == "px":
             image = self.runner.view.size
-        return prompt_for(remember(self.chat) if self.chat else "", task, "\n".join(self.out.history), note, screen, image,
+        lines, left = self.out.history, max(len(self.out.history) - self.MOST_LINES, 0) // 20 * 20      # in blocks, so that the service can keep the rest in its cache
+        done = "\n".join(([f"({left} earlier steps are not shown)"] if left else []) + lines[left:])
+        return prompt_for(remember(self.chat) if self.chat else "", task, done, note, screen, image,
                           goal if self._pursuing else "", "" if self._pursuing else goal)

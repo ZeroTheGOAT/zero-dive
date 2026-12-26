@@ -16,7 +16,7 @@ from .eyes import Control, Scene
 from .script import Action, Target
 from .system import MAC, desktop
 
-CHANGES = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "turn"}
+CHANGES = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "turn", "hold", "set", "catch", "steer", "arrange", "slide", "pairs", "follow"}
 BROWSERS = {"chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe", "arc.exe",
             "google chrome", "safari", "brave browser", "firefox", "microsoft edge", "arc", "opera", "vivaldi"}
 # These keys only move around, copy or show something.
@@ -84,7 +84,7 @@ class Steps:
     def _unknown(self, a: Action, was: dict):
         return a.raw, None
 
-    _press = _drag = _turn = _doubleclick = _rightclick = _unknown
+    _hold = _set = _catch = _steer = _arrange = _slide = _pairs = _follow = _press = _drag = _turn = _doubleclick = _rightclick = _unknown
 
     def _minimize(self, a, was):
         gone = [x for x in was["open"] if x.cls != "Progman" and desktop.minimized(x.hwnd)]

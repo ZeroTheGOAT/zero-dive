@@ -93,7 +93,7 @@ def ask(case) -> tuple[bool, str, str]:
 
 if __name__ == "__main__":
     models.load_env()
-    agent_module.describe = lambda scene, limit=300: scene.strip()
+    agent_module.describe = lambda scene, limit=300, **more: scene.strip()
     with ThreadPoolExecutor(8) as pool:
         got = list(pool.map(ask, CASES * 4))
     for case in CASES:
