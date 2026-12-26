@@ -1259,8 +1259,11 @@ class Runner:
         told = self._in_picture(a)
         if told:
             return told
+        # On macOS a single accessibility read can exceed the 1.2 s stillness
+        # threshold even when the text is already visible. Allow another read.
+        still = 0 if MAC and a.words[0] == "text" else 1.2
         return self._until(lambda s: self.holds(a, s), 3, "confirmed", f"not true: {a.raw}" + (
-            ". Both are looked for: the first must stand in the row or the column of the second" if a.words[0] == "beside" else ""), 1.2, a)
+            ". Both are looked for: the first must stand in the row or the column of the second" if a.words[0] == "beside" else ""), still, a)
 
     @staticmethod
     def window(name: str) -> desktop.Window | None:

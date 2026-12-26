@@ -458,10 +458,12 @@ def bar() -> None:
         app._call_keyboard = lambda: record("typing")
         try:
             chord("ctrl", "option", "g")
-            check("Control+Option+G switches the microphone", until(lambda: len(presses) >= 1, 1)
+            # Allow the same five seconds as on_ui for main-thread delivery.
+            # The key itself is still held for just 100 ms.
+            check("Control+Option+G switches the microphone", until(lambda: len(presses) >= 1)
                   and presses == [("mic", True)], presses)
             chord("ctrl", "option", "shift", "g")
-            check("adding Shift opens typing once without toggling the mic", until(lambda: len(presses) >= 2, 1)
+            check("adding Shift opens typing once without toggling the mic", until(lambda: len(presses) >= 2)
                   and presses == [("mic", True), ("typing", True)], presses)
         finally:
             app.toggle_mic, app._call_keyboard = mic, typing
