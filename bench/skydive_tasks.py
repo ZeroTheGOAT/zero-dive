@@ -122,6 +122,9 @@ class Site:
 class Canvas:
     """Drawings are judged by where they are, not shown."""
 
+    def trail(self, x: int, y: int) -> None:
+        pass
+
     def marks(self, items) -> None:
         pass
 
@@ -148,7 +151,13 @@ def main() -> int:
     size = "1440,960" if kind == "everyday" else "920,660"
     browser, home, rows = None, [0], []
     real_describe = agent_module.describe
-    agent_module.describe = lambda scene, limit=300: re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", real_describe(scene, limit))
+
+    def describe_test_window(scene, limit=300, image=False):
+        if scene.window and scene.window.hwnd != home[0]:
+            raise RuntimeError("the benchmark lost its test window")
+        return re.sub(r"(?m)^(?:Other|Minimized) windows: .*\n?", "", real_describe(scene, limit, image=image))
+
+    agent_module.describe = describe_test_window
 
     def show(hash_: str) -> None:
         nonlocal browser
@@ -174,6 +183,18 @@ def main() -> int:
 
     # Locked into the test window, whatever the model writes.
     real_send = hands._send
+    real_jpeg = eyes.screen.jpeg
+    real_click = hands.click
+
+    def test_picture(rect, *args, **kwargs):
+        if not home[0] or win32.foreground() != home[0] or rect != win32.frame_rect(home[0]):
+            raise RuntimeError("the benchmark lost its test window before a screenshot")
+        return real_jpeg(rect, *args, **kwargs)
+
+    def test_click(x, y, *args, **kwargs):
+        if not home[0] or win32.root_at(x, y) != home[0]:
+            raise RuntimeError("click outside the benchmark window")
+        return real_click(x, y, *args, **kwargs)
 
     def send(*inputs):
         if win32.foreground() != home[0]:
@@ -181,6 +202,8 @@ def main() -> int:
         real_send(*inputs)
 
     hands._send = send
+    hands.click = test_click
+    eyes.screen.jpeg = test_picture
     print("model:", model.spec, "effort:", model.effort or "-", f"| ${before:.3f} left on the key", flush=True)
     try:
         show("")
@@ -217,6 +240,9 @@ def main() -> int:
 
             def run(action):
                 if action.verb in agent_module.ACTING:
+                    if kind == "desktop" and not (action.verb == "click" or
+                                                  action.verb == "type" and action.text in ("42", "Paris")):
+                        return Result("fail", "only clicks and the two test field values are allowed")
                     if not moved[0]:             # the list changes its order after the model has seen it
                         moved[0] = True
                         site.order(reorder=True)
@@ -252,12 +278,13 @@ def main() -> int:
             runner.clear_marks()
             good = verdict["passed"] and not late.is_set()
             rows.append((task["id"], good, took, first, calls))
-            print(f"{'pass' if good else 'FAIL'} {task['id']!s:19} {took:5.1f} s, first action {first:4.1f} s, {calls} calls{', asked first' if asked else ''}", flush=True)
+            print(f"{'pass' if good else 'FAIL'} {task['id']!s:19} {took:5.3f} s, first action {first:4.3f} s, {calls} calls{', asked first' if asked else ''}", flush=True)
             if not good or calls > 8 or "-v" in sys.argv:
                 print("     said:", says, "\n     answer:", ascii(answer)[:300], "\n     page:", ascii(json.dumps(verdict["state"]))[:400])
                 for line in trail[-40:]:
                     print("       ", ascii(line)[:220])
     finally:
+        agent_module.describe = real_describe
         hands.disarm()
         close()
         eyes.close()

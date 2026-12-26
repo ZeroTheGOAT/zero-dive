@@ -1,6 +1,33 @@
 # Benchmarks
 
-Measured on one Windows PC, 24 December 2026.
+## ZeroDive vs OpenDive on Windows
+
+On 26 December 2026, ZeroDive and OpenDive 1.11.6 ran the same 56 [OpenDive tasks](https://github.com/elreco/opendive/blob/d7f420d75bf1b73687406d8bf7558ca70d29a88b/scripts/bench-tasks.js) on one Windows PC. **Both used the same model, DeepSeek V4.1 Flash 1214 (`deepseek/deepseek-v4.1-flash-1214`), through the same API provider, OpenRouter.** Both used the same API key with reasoning disabled and the same provider order (`inworld/us`, `relace/prime`, `relace`). Fallbacks were enabled, so the serving provider could vary by request.
+
+| Result | ZeroDive | OpenDive |
+|---|---:|---:|
+| Standard tasks passed | 50/50 | 45/50 |
+| Challenges passed | 6/6 | 4/6 |
+| **Total passed** | **56/56 (100%)** | **49/56 (87.5%)** |
+| Median time on the 49 tasks both passed | 4.725 s | 4.351 s |
+| Faster on those 49 tasks | 13 | 36 |
+
+ZeroDive completed seven more tasks. OpenDive finished sooner on 36 of the 49 shared successes. All seven OpenDive misses were wrong selections on the final step.
+
+[View the per-task results (CSV)](results/2026-12-26/windows-comparison.csv) · [Download the interactive report (HTML)](results/2026-12-26/windows-comparison.html) and open it in a browser.
+
+### How we scored the comparison
+
+Each assistant ran one unscored warm-up, then attempted each task once with a 60-second limit. A pass required the correct sequence of actions and a fresh confirmation code. The runs overlapped in time.
+
+- **ZeroDive** used [its Chrome test script](../bench/skydive_tasks.py), real mouse and keyboard input, Windows control names and screenshots as needed. The script removes the instruction to click only by coordinates. It reads the window once before starting the timer.
+- **OpenDive** used [its Electron benchmark](https://github.com/elreco/opendive/blob/d7f420d75bf1b73687406d8bf7558ca70d29a88b/scripts/bench.js) with button labels enabled (`OPENDIVE_BENCH_LABELS=1`), screenshots and coordinate clicks. Its timer includes the first screenshot. We set the OpenRouter request options in memory to match ZeroDive.
+
+These synthetic tasks helped us tune ZeroDive. The results describe one Windows run with different input methods and timing boundaries. They do not measure voice control, accessibility, macOS or performance on unfamiliar tasks.
+
+## Other Windows benchmarks
+
+Measured on one Windows PC on 24 December 2026 unless otherwise noted.
 
 No real AI model was used for this first table. Clicks and typing are scored by the page or app that received them, not by ZeroDive.
 
@@ -36,7 +63,9 @@ With the real services, Inworld STT 1.5 and DeepSeek V4.1 Flash 1214, and synthe
 | The whole path with Inworld live at speaking speed (synthetic Indian voices made by Inworld, which may favour it; clear, echo, noise, quiet) | 86/96 exact, none cut in two, 0.86 s after you stop talking |
 | DeepSeek picks the right actions on made-up screens, without thinking (`bench/choices.py`) | 58/60, plan ready after 1.2 s |
 
-Tests that similar projects publish, with DeepSeek V4.1 Flash 1214 and no thinking (`bench/skydive_tasks.py`). ZeroDive gets the names of buttons from Windows and says yes to every permission question; the tasks were also used to find and fix mistakes in ZeroDive, so expect a little less on new ones. The other scores come from those projects and other computers.
+### Earlier runs and published scores
+
+The table below compares earlier ZeroDive runs with scores other projects published on their own hardware using different models. For the same-model test, see [ZeroDive vs OpenDive on Windows](#zerodive-vs-opendive-on-windows). ZeroDive used DeepSeek V4.1 Flash 1214 with reasoning off, Windows control names and automatic approval of permission prompts.
 
 | Test | ZeroDive | Published |
 |---|---|---|
@@ -45,7 +74,9 @@ Tests that similar projects publish, with DeepSeek V4.1 Flash 1214 and no thinki
 
 OpenAI measures Skydive itself with [OSWorld](https://os-world.github.io), which needs virtual machines and was not run.
 
-Run them again (they take over the mouse for about a minute, after the PC has been idle for 15 seconds):
+## Run the ZeroDive tests
+
+These tests take over the mouse after the PC has been idle for 15 seconds. The full desktop suite takes several minutes and uses your model provider's API.
 
 ```powershell
 .venv\Scripts\python bench\accuracy.py

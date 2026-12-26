@@ -1,0 +1,57 @@
+task_id,suite,app,goal,zerodive_outcome,zerodive_elapsed_ms,opendive_outcome,opendive_elapsed_ms,both_passed
+1,standard,Inbox,"In Inbox, select the message named Invoice Q4, then choose Move to archive",passed,3399,passed,5909,true
+2,standard,Calendar,"In Calendar, select the event named Design sync, then choose Join later",passed,5666,passed,4943,true
+3,standard,Files,"In Files, select the folder named Sketches, then choose Compress",passed,4966,wrong-target,3384,false
+4,standard,Music,"In Music, select the album named Keys, then choose Queue",passed,5233,passed,4557,true
+5,standard,Projects,"In Projects, select the ticket named Audit links, then choose Start work",passed,2951,passed,4670,true
+6,standard,Expenses,"In Expenses, select the expense named Taxi, then choose Add to report",passed,6772,passed,4748,true
+7,standard,Editor,"In Editor, select the document named Roadmap, then choose Open preview",passed,4725,passed,4311,true
+8,standard,Calls,"In Calls, select the contact named Sasha, then choose Mute notifications",passed,4293,passed,4179,true
+9,standard,Photos,"In Photos, select the collection named Prague, then choose Add to library",passed,5755,passed,4541,true
+10,standard,Browser,"In Browser, select the tab named Reference, then choose Bookmark",passed,4719,passed,4405,true
+11,standard,Inbox,"In Inbox, select the message named Team notes, then choose Mark read",passed,4824,passed,4720,true
+12,standard,Calendar,"In Calendar, select the event named Retrospective, then choose Set reminder",passed,2905,passed,4137,true
+13,standard,Files,"In Files, select the folder named Contracts, then choose Add to favorites",passed,4080,passed,4563,true
+14,standard,Music,"In Music, select the album named First light, then choose Play next",passed,5584,passed,4575,true
+15,standard,Projects,"In Projects, select the ticket named Refresh icons, then choose Assign to me",passed,4658,passed,4653,true
+16,standard,Expenses,"In Expenses, select the expense named Train, then choose Mark reimbursed",passed,4641,passed,4274,true
+17,standard,Editor,"In Editor, select the document named Newsletter, then choose Export PDF",passed,3514,wrong-target,2532,false
+18,standard,Calls,"In Calls, select the contact named Alex, then choose Favorite",passed,5384,passed,4240,true
+19,standard,Photos,"In Photos, select the collection named Lisbon, then choose Sort by date",passed,4658,passed,4685,true
+20,standard,Browser,"In Browser, select the tab named Maps, then choose Duplicate",passed,5710,passed,4129,true
+21,standard,Inbox,"In Inbox, select the message named Travel receipts, then choose Flag",passed,2726,passed,4919,true
+22,standard,Calendar,"In Calendar, select the event named Planning, then choose Mark tentative",passed,4331,passed,4061,true
+23,standard,Files,"In Files, select the folder named Receipts, then choose Pin",passed,4247,passed,4075,true
+24,standard,Music,"In Music, select the album named New tides, then choose Like",passed,5171,wrong-target,3377,false
+25,standard,Projects,"In Projects, select the ticket named Fix scrolling, then choose Move to review",passed,4916,passed,4760,true
+26,standard,Expenses,"In Expenses, select the expense named Hotel, then choose Attach receipt",passed,5218,passed,4057,true
+27,standard,Editor,"In Editor, select the document named Campaign, then choose Save a copy",passed,5171,passed,4270,true
+28,standard,Calls,"In Calls, select the contact named Luca, then choose Mark available",passed,3185,wrong-target,3122,false
+29,standard,Photos,"In Photos, select the collection named London, then choose Create slideshow",passed,3187,passed,3851,true
+30,standard,Browser,"In Browser, select the tab named Research, then choose Pin tab",passed,4445,passed,4030,true
+31,standard,Inbox,"In Inbox, select the message named Budget draft, then choose Move to archive",passed,5291,passed,4696,true
+32,standard,Calendar,"In Calendar, select the event named Sprint review, then choose Join later",passed,5507,passed,4511,true
+33,standard,Files,"In Files, select the folder named Photos, then choose Compress",passed,4634,passed,3855,true
+34,standard,Music,"In Music, select the album named Horizon, then choose Queue",passed,4572,passed,3791,true
+35,standard,Projects,"In Projects, select the ticket named Review copy, then choose Start work",passed,3275,passed,4525,true
+36,standard,Expenses,"In Expenses, select the expense named Parking, then choose Add to report",passed,4591,passed,4205,true
+37,standard,Editor,"In Editor, select the document named Proposal, then choose Open preview",passed,2919,passed,3738,true
+38,standard,Calls,"In Calls, select the contact named Sam, then choose Mute notifications",passed,4836,wrong-target,3149,false
+39,standard,Photos,"In Photos, select the collection named New York, then choose Add to library",passed,4801,passed,4132,true
+40,standard,Browser,"In Browser, select the tab named Shopping, then choose Bookmark",passed,3436,passed,3871,true
+41,standard,Inbox,"In Inbox, select the message named Flight update, then choose Mark read",passed,5238,passed,3825,true
+42,standard,Calendar,"In Calendar, select the event named Partner call, then choose Set reminder",passed,5070,passed,4953,true
+43,standard,Files,"In Files, select the folder named Prototypes, then choose Add to favorites",passed,4908,passed,3782,true
+44,standard,Music,"In Music, select the album named Night signals, then choose Play next",passed,5363,passed,4295,true
+45,standard,Projects,"In Projects, select the ticket named Test audio, then choose Assign to me",passed,4681,passed,4486,true
+46,standard,Expenses,"In Expenses, select the expense named Lunch, then choose Mark reimbursed",passed,3298,passed,4194,true
+47,standard,Editor,"In Editor, select the document named Outline, then choose Export PDF",passed,5614,passed,4182,true
+48,standard,Calls,"In Calls, select the contact named Robin, then choose Favorite",passed,7007,passed,4351,true
+49,standard,Photos,"In Photos, select the collection named Berlin, then choose Sort by date",passed,4995,passed,3576,true
+50,standard,Browser,"In Browser, select the tab named Bookings, then choose Duplicate",passed,4276,passed,4625,true
+51,challenge,Expenses,"Open Receipts, enter 42 in the amount field, then review the draft",passed,7317,passed,5812,true
+52,challenge,Diagram,"Choose a rectangle, connect it to Output and select Preview",passed,5640,wrong-target,4361,false
+53,challenge,Calendar,"Select Design sync, switch to Notes and open Agenda",passed,6738,passed,5212,true
+54,challenge,Files,"Open Proposals and pin the Budget document after it loads",passed,6121,wrong-target,4315,false
+55,challenge,Projects,"Find Release and mark it ready even if the list reorders",passed,4031,passed,5563,true
+56,challenge,Inbox,"Open the Travel draft, enter Paris as the destination and choose Preview",passed,7668,passed,5438,true
