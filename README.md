@@ -90,12 +90,100 @@ Toggle the microphone with `Ctrl+Alt+G` on Windows or `Control+Option+G` on Mac.
 
 ## Test results
 
+### ZeroDive vs OpenDive on Windows
+
+**ZeroDive passed 56 of 56 tasks. OpenDive passed 49 of 56.** OpenDive finished faster on 36 of the 49 tasks both passed.
+
+On 26 December 2026, we ran both assistants on the same Windows PC with **the same model and API provider**. Both used DeepSeek V4.1 Flash 1214 (`deepseek/deepseek-v4.1-flash-1214`) through OpenRouter, with the same API key, reasoning disabled and identical provider preferences. Fallbacks were enabled, so the backend could vary by request.
+
+| Result | ZeroDive | OpenDive 1.11.6 |
+|---|---:|---:|
+| Standard tasks passed | 50/50 | 45/50 |
+| Challenges passed | 6/6 | 4/6 |
+| **Total passed** | **56/56 (100%)** | **49/56 (87.5%)** |
+| Median time on the 49 tasks both passed | 4.725 s | 4.351 s |
+| Faster on those 49 tasks | 13 | 36 |
+
+Each assistant had one warm-up and one scored attempt per task, with a 60-second limit. A pass required the correct actions and a fresh confirmation code. All seven OpenDive misses came on the final selection.
+
+ZeroDive used Chrome, Windows control names and real mouse and keyboard input. OpenDive used screenshots, button labels and coordinate clicks in an isolated Electron window. ZeroDive read the window once before timing began. OpenDive timed the first screenshot too. These synthetic tasks helped us tune ZeroDive, so results on new tasks may differ.
+
+[Benchmark methods](docs/benchmarks.md#zerodive-vs-opendive-on-windows) · [Results (CSV)](docs/results/2026-12-26/windows-comparison.csv) · [Interactive report (download and open in a browser)](docs/results/2026-12-26/windows-comparison.html)
+
+<details>
+<summary>All 56 tasks and times in milliseconds</summary>
+
+Tasks 51–56 are the challenges. Failed attempts show the time until the wrong selection and are excluded from the median above.
+
+| ID | Task | ZeroDive (ms) | OpenDive (ms) |
+|---:|---|---:|---:|
+| 1 | In Inbox, select the message named Invoice Q4, then choose Move to archive | 3399 | 5909 |
+| 2 | In Calendar, select the event named Design sync, then choose Join later | 5666 | 4943 |
+| 3 | In Files, select the folder named Sketches, then choose Compress | 4966 | 3384 (wrong target) |
+| 4 | In Music, select the album named Keys, then choose Queue | 5233 | 4557 |
+| 5 | In Projects, select the ticket named Audit links, then choose Start work | 2951 | 4670 |
+| 6 | In Expenses, select the expense named Taxi, then choose Add to report | 6772 | 4748 |
+| 7 | In Editor, select the document named Roadmap, then choose Open preview | 4725 | 4311 |
+| 8 | In Calls, select the contact named Sasha, then choose Mute notifications | 4293 | 4179 |
+| 9 | In Photos, select the collection named Prague, then choose Add to library | 5755 | 4541 |
+| 10 | In Browser, select the tab named Reference, then choose Bookmark | 4719 | 4405 |
+| 11 | In Inbox, select the message named Team notes, then choose Mark read | 4824 | 4720 |
+| 12 | In Calendar, select the event named Retrospective, then choose Set reminder | 2905 | 4137 |
+| 13 | In Files, select the folder named Contracts, then choose Add to favorites | 4080 | 4563 |
+| 14 | In Music, select the album named First light, then choose Play next | 5584 | 4575 |
+| 15 | In Projects, select the ticket named Refresh icons, then choose Assign to me | 4658 | 4653 |
+| 16 | In Expenses, select the expense named Train, then choose Mark reimbursed | 4641 | 4274 |
+| 17 | In Editor, select the document named Newsletter, then choose Export PDF | 3514 | 2532 (wrong target) |
+| 18 | In Calls, select the contact named Alex, then choose Favorite | 5384 | 4240 |
+| 19 | In Photos, select the collection named Lisbon, then choose Sort by date | 4658 | 4685 |
+| 20 | In Browser, select the tab named Maps, then choose Duplicate | 5710 | 4129 |
+| 21 | In Inbox, select the message named Travel receipts, then choose Flag | 2726 | 4919 |
+| 22 | In Calendar, select the event named Planning, then choose Mark tentative | 4331 | 4061 |
+| 23 | In Files, select the folder named Receipts, then choose Pin | 4247 | 4075 |
+| 24 | In Music, select the album named New tides, then choose Like | 5171 | 3377 (wrong target) |
+| 25 | In Projects, select the ticket named Fix scrolling, then choose Move to review | 4916 | 4760 |
+| 26 | In Expenses, select the expense named Hotel, then choose Attach receipt | 5218 | 4057 |
+| 27 | In Editor, select the document named Campaign, then choose Save a copy | 5171 | 4270 |
+| 28 | In Calls, select the contact named Luca, then choose Mark available | 3185 | 3122 (wrong target) |
+| 29 | In Photos, select the collection named London, then choose Create slideshow | 3187 | 3851 |
+| 30 | In Browser, select the tab named Research, then choose Pin tab | 4445 | 4030 |
+| 31 | In Inbox, select the message named Budget draft, then choose Move to archive | 5291 | 4696 |
+| 32 | In Calendar, select the event named Sprint review, then choose Join later | 5507 | 4511 |
+| 33 | In Files, select the folder named Photos, then choose Compress | 4634 | 3855 |
+| 34 | In Music, select the album named Horizon, then choose Queue | 4572 | 3791 |
+| 35 | In Projects, select the ticket named Review copy, then choose Start work | 3275 | 4525 |
+| 36 | In Expenses, select the expense named Parking, then choose Add to report | 4591 | 4205 |
+| 37 | In Editor, select the document named Proposal, then choose Open preview | 2919 | 3738 |
+| 38 | In Calls, select the contact named Sam, then choose Mute notifications | 4836 | 3149 (wrong target) |
+| 39 | In Photos, select the collection named New York, then choose Add to library | 4801 | 4132 |
+| 40 | In Browser, select the tab named Shopping, then choose Bookmark | 3436 | 3871 |
+| 41 | In Inbox, select the message named Flight update, then choose Mark read | 5238 | 3825 |
+| 42 | In Calendar, select the event named Partner call, then choose Set reminder | 5070 | 4953 |
+| 43 | In Files, select the folder named Prototypes, then choose Add to favorites | 4908 | 3782 |
+| 44 | In Music, select the album named Night signals, then choose Play next | 5363 | 4295 |
+| 45 | In Projects, select the ticket named Test audio, then choose Assign to me | 4681 | 4486 |
+| 46 | In Expenses, select the expense named Lunch, then choose Mark reimbursed | 3298 | 4194 |
+| 47 | In Editor, select the document named Outline, then choose Export PDF | 5614 | 4182 |
+| 48 | In Calls, select the contact named Robin, then choose Favorite | 7007 | 4351 |
+| 49 | In Photos, select the collection named Berlin, then choose Sort by date | 4995 | 3576 |
+| 50 | In Browser, select the tab named Bookings, then choose Duplicate | 4276 | 4625 |
+| 51 | Open Receipts, enter 42 in the amount field, then review the draft | 7317 | 5812 |
+| 52 | Choose a rectangle, connect it to Output and select Preview | 5640 | 4361 (wrong target) |
+| 53 | Select Design sync, switch to Notes and open Agenda | 6738 | 5212 |
+| 54 | Open Proposals and pin the Budget document after it loads | 6121 | 4315 (wrong target) |
+| 55 | Find Release and mark it ready even if the list reorders | 4031 | 5563 |
+| 56 | Open the Travel draft, enter Paris as the destination and choose Preview | 7668 | 5438 |
+
+</details>
+
+### Other test results
+
 We measured the desktop tasks below on one Windows PC on 24 December 2026 and reran the unit tests on 26 December. The [Mac test runs](https://github.com/ZeroTheGOAT/zero-dive/actions/workflows/mac.yml) cover installation, real apps, keyboard shortcuts and the ZeroDive bar on Apple silicon and Intel.
 
 | Test | Result |
 |---|---|
 | Unit tests | 434/434 |
-| [OpenDive](https://github.com/elreco/opendive)'s 56 published desktop tasks, real model | 55/56, then 56/56; median 4.8 s |
+| Earlier runs on [OpenDive](https://github.com/elreco/opendive)'s desktop tasks | 55/56, then 56/56 with a median of 4.8 s |
 | [Opensky](https://github.com/saadkamal/opensky/blob/main/docs/desktop-benchmarks.md)'s 23 everyday tasks, real model | 17/22, then after fixes 20/23 and 19/23 |
 | Clicking 100 web buttons by name | 100/100 |
 | Typing into 20 fields, with Hindi, Japanese and emoji | 20/20 |
