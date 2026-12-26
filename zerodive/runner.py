@@ -1392,6 +1392,15 @@ class Runner:
             return self._no_window()
         top = scene.window.rect[1]
         tabs = [c for c in scene.controls if c.role == "tab" and c.rect[1] < top + 90]
+        if MAC and not tabs:
+            # Safari can show its start page before it exposes the tab strip.
+            self.hands.sleep(0.15)
+            fresh = self.eyes.scene(2.0)
+            if not fresh.window or fresh.window.hwnd != scene.window.hwnd or desktop.foreground() != scene.window.hwnd:
+                return Result("fail", "the window changed while waiting for its tabs")
+            scene = fresh
+            top = scene.window.rect[1]
+            tabs = [c for c in scene.controls if c.role == "tab" and c.rect[1] < top + 90]
         if name:
             found = [c for c in self._match_name(scene, Target(name=name, role="tab")) if c in tabs]
         else:
