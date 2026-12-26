@@ -9,7 +9,6 @@ It uses the mouse and keyboard for about a minute each, so leave them alone mean
 from __future__ import annotations
 
 import argparse
-import faulthandler
 import functools
 import http.server
 import os
@@ -248,6 +247,10 @@ def control() -> None:
                 print("     no", app)
                 continue
             runner.browser, runner.closed = [path], (0, "")
+            # Don't leave the pointer over a tab after closing the previous
+            # browser. Chrome's hover card can become the front window.
+            wide, high = desktop.screen_size()
+            hands.move(wide // 2, high // 2)
             do(f'open "{address}"')
             photo(f"{app} opened")
             until(lambda: runner._has_text(runner.look(), "Apples"), 20)
@@ -432,30 +435,36 @@ def bar() -> None:
 
     @part
     def bar_shortcut():
-        import Quartz
-        presses, rounds = [], []
-        app.toggle_mic = lambda: presses.append(1)
-        real = Quartz.CGEventSourceFlagsState
+        presses = []
+        mic, typing = app.toggle_mic, app._call_keyboard
 
-        def counted(state):
-            if threading.current_thread() is not me:
-                rounds.append((round(time.perf_counter(), 3), hex(real(state)), Quartz.CGEventSourceKeyState(state, 5)))
-            return real(state)
-        me = threading.current_thread()
-        Quartz.CGEventSourceFlagsState = counted
-        for up in (False, True):
-            for name in ("ctrl", "option", "g") if not up else ("g", "option", "ctrl"):
-                keys.post(keys.key(keys.KEYS[name], up=up))
-                time.sleep(0.1)
-                if name == "g" and not up:
-                    for kind in ("CombinedSessionState", "HIDSystemState"):
-                        state = getattr(Quartz, "kCGEventSourceState" + kind)
-                        print("    ", kind, hex(Quartz.CGEventSourceFlagsState(state)), Quartz.CGEventSourceKeyState(state, 5))
-        check("Control+Option+G switches the microphone", until(lambda: presses == [1], 1), presses)
-        Quartz.CGEventSourceFlagsState = real
-        if not presses:
-            print("     the shortcut looked", len(rounds), "times:", rounds[:60])
-            faulthandler.dump_traceback(all_threads=True)
+        def record(name):
+            presses.append((name, threading.current_thread() is threading.main_thread()))
+
+        def chord(*names):
+            held = []
+            try:
+                for name in names:
+                    code = keys.KEYS[name]
+                    assert keys.post(keys.key(code))
+                    held.append(code)
+                    time.sleep(0.1)
+            finally:
+                for code in reversed(held):
+                    keys.post(keys.key(code, up=True))
+                    time.sleep(0.1)
+
+        app.toggle_mic = lambda: record("mic")
+        app._call_keyboard = lambda: record("typing")
+        try:
+            chord("ctrl", "option", "g")
+            check("Control+Option+G switches the microphone", until(lambda: len(presses) >= 1, 1)
+                  and presses == [("mic", True)], presses)
+            chord("ctrl", "option", "shift", "g")
+            check("adding Shift opens typing once without toggling the mic", until(lambda: len(presses) >= 2, 1)
+                  and presses == [("mic", True), ("typing", True)], presses)
+        finally:
+            app.toggle_mic, app._call_keyboard = mic, typing
 
     @part
     def voice():

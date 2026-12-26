@@ -1291,7 +1291,14 @@ class App:
         def taken(shifted: bool):
             words = f"{TYPE_KEY} is taken by another program." if shifted else f"{HOTKEY} is taken by another program; use the mic button."
             self.ui.put(lambda: (self._add("step", words), self._announce(words)))
-        desktop.hotkey(lambda: self.ui.put(self.toggle_mic), lambda: self.ui.put(self._call_keyboard), taken)
+
+        def dispatch(action):
+            if not MAC:
+                self.ui.put(action)
+            elif not self.closing:  # macOS already delivers shortcuts on the UI thread
+                action()
+
+        desktop.hotkey(lambda: dispatch(self.toggle_mic), lambda: dispatch(self._call_keyboard), taken)
 
     def quit(self) -> None:
         if self.closing:

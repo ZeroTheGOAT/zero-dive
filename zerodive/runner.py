@@ -995,7 +995,14 @@ class Runner:
             end = time.perf_counter() + (0.3 if unseen else 1.0)
             while time.perf_counter() < end:
                 self.hands.sleep(0.03)
-                f = self.eyes.scene().focused
+                after = self.eyes.scene()
+                f = after.focused
+                # TextEdit may report the updated document before it reports
+                # focus again. Verify only the original field in the same window.
+                if (MAC and f is None and not unseen and before.focused.key and before.window
+                        and after.window and after.window.hwnd == before.window.hwnd):
+                    f = next((c for c in after.controls if c.key == before.focused.key and c.role == before.focused.role
+                              and want and want in _flat(c.value)), None)
                 got = f.value if f and not page(f) else ""
                 if self.steps.field and f and f.key == before.focused.key:
                     self.steps.field.after = f.value

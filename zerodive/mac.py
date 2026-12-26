@@ -19,6 +19,8 @@ from pathlib import Path
 
 import AppKit
 import ApplicationServices as AS
+from ApplicationServices import AXUIElementPerformAction, AXUIElementSetAttributeValue
+from Foundation import NSOperationQueue
 import objc
 import Quartz
 
@@ -353,7 +355,9 @@ def maximized(hwnd: int) -> bool:
 
 
 def _set(target, name: str, value) -> bool:
-    return target is not None and AS.AXUIElementSetAttributeValue(target, name, value) == 0
+    # Resolve both write operations at import time. The UI and worker can race
+    # on PyObjC's first lazy lookup when they activate a window together.
+    return target is not None and AXUIElementSetAttributeValue(target, name, value) == 0
 
 
 def minimize(hwnd: int) -> None:
@@ -386,7 +390,7 @@ def ask_close(hwnd: int) -> None:
     target = element(hwnd) if hwnd > 0 else None
     cross = attribute(target, "AXCloseButton") if target is not None else None
     if cross is not None:
-        AS.AXUIElementPerformAction(cross, "AXPress")
+        AXUIElementPerformAction(cross, "AXPress")
 
 
 def corner(hwnd: int, which: str) -> tuple[int, int] | None:
@@ -411,7 +415,7 @@ def activate(hwnd: int, timeout: float = 1.0) -> bool:
             return True
         if target is not None:
             _set(target, "AXMain", True)
-            AS.AXUIElementPerformAction(target, "AXRaise")
+            AXUIElementPerformAction(target, "AXRaise")
         _set(app_element(pid), "AXFrontmost", True)
         if attempt % 3 == 2 and (app := _app(pid)):
             app.activateWithOptions_(AppKit.NSApplicationActivateIgnoringOtherApps)
@@ -630,16 +634,21 @@ def announce(hwnd: int, text: str) -> None:
 
 
 def hotkey(pressed, shifted, taken) -> None:
-    """Calls pressed() at every Control+Option+G and shifted() with Shift as well, and does not return."""
+    """Deliver the shortcuts on the Mac main thread, even when Tk timers are delayed."""
+    from .mac_input import KEYS
+
+    main = NSOperationQueue.mainQueue()
     wanted = Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskAlternate
     shift = Quartz.kCGEventFlagMaskShift
+    mask = wanted | shift | Quartz.kCGEventFlagMaskCommand
     state, was = Quartz.kCGEventSourceStateCombinedSessionState, False      # as for Esc; on some Macs the other state misses keys
     while True:
         time.sleep(0.015)                # a quick press is down for only 50 ms
-        flags = Quartz.CGEventSourceFlagsState(state) & (wanted | shift | Quartz.kCGEventFlagMaskCommand)
-        now = bool(flags in (wanted, wanted | shift) and Quartz.CGEventSourceKeyState(state, 5))
+        now = Quartz.CGEventSourceKeyState(state, KEYS["g"])
         if now and not was:
-            shifted() if flags & shift else pressed()
+            flags = Quartz.CGEventSourceFlagsState(state) & mask
+            if flags in (wanted, wanted | shift):
+                main.addOperationWithBlock_(shifted if flags & shift else pressed)
         was = now
 
 

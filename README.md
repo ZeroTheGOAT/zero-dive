@@ -6,7 +6,7 @@
   <img src="https://img.shields.io/badge/Windows-0078D4" alt="Windows">
   <img src="https://img.shields.io/badge/macOS-new-000000?logo=apple&logoColor=white" alt="macOS, new">
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13">
-  <img src="https://img.shields.io/badge/unit_tests-381%2F381-2ea44f" alt="381 of 381 unit tests pass">
+  <img src="https://img.shields.io/badge/unit_tests-434%2F434-2ea44f" alt="434 of 434 unit tests pass">
   <img src="https://img.shields.io/badge/OpenDive_tasks-56%2F56-2ea44f" alt="56 of 56 OpenDive tasks in the latest run">
 </p>
 
@@ -40,14 +40,14 @@ The screenshots show the real app working in real programs, with DeepSeek V4.1 F
 - **Ignores what is not for it.** Talk to someone else or play a video, and the AI leaves it alone and goes on with its task.
 - **Gives way to you.** Touch the mouse and it lets go, then carries on when you stop.
 - **Remembers the goal.** "Faster" or "not there, further north" continues the same task.
-- **Works with a screen reader, if you switch that on.** `Ctrl+Alt+Shift+G` turns on spoken settings and answers, all from the keyboard. New, and [feedback is welcome](docs/guide.md).
+- **Optional screen reader support.** Press `Ctrl+Alt+Shift+G` on Windows or `Control+Option+Shift+G` on Mac to open the typing bar and hear settings and answers. [See testing limits](docs/safety.md#limits).
 - **Works with your model.** DeepSeek, OpenRouter, OpenAI, Anthropic, Google Gemini, Moonshot, Fireworks, Groq, Ollama, LM Studio, or any other OpenAI-compatible address.
 
 ## Quick start
 
 ### On a Mac
 
-Paste this into Terminal, then follow [the short Mac guide](docs/mac.md):
+You'll need macOS 14 or later on Apple silicon, or macOS 13 or later on Intel. Paste this into Terminal, then follow [the short Mac guide](docs/mac.md).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ZeroTheGOAT/zero-dive/main/mac/install.sh | bash
@@ -86,15 +86,15 @@ copy .env.example .env
 | "Don't reset, continue" | Skips that step and goes on |
 | "Stop", or press Esc | Stops |
 
-`Ctrl+Alt+G` turns the microphone on and off. The [full guide](docs/guide.md) has everything else.
+Toggle the microphone with `Ctrl+Alt+G` on Windows or `Control+Option+G` on Mac. See the [full guide](docs/guide.md) and [Mac shortcuts](docs/mac.md#4-talk).
 
 ## Test results
 
-Measured on one Windows PC on 24 December 2026; the unit tests ran again on 26 December. ZeroDive passes nearly all of its tests, and the misses are shown too.
+We measured the desktop tasks below on one Windows PC on 24 December 2026 and reran the unit tests on 26 December. The [Mac test runs](https://github.com/ZeroTheGOAT/zero-dive/actions/workflows/mac.yml) cover installation, real apps, keyboard shortcuts and the ZeroDive bar on Apple silicon and Intel.
 
 | Test | Result |
 |---|---|
-| Unit tests | 381/381 |
+| Unit tests | 434/434 |
 | [OpenDive](https://github.com/elreco/opendive)'s 56 published desktop tasks, real model | 55/56, then 56/56; median 4.8 s |
 | [Opensky](https://github.com/saadkamal/opensky/blob/main/docs/desktop-benchmarks.md)'s 23 everyday tasks, real model | 17/22, then after fixes 20/23 and 19/23 |
 | Clicking 100 web buttons by name | 100/100 |
@@ -108,9 +108,9 @@ The OpenDive and Opensky tasks were also used to find and fix mistakes in ZeroDi
 
 ## How it works
 
-Skydive streams video so the model notices changes. ZeroDive lets the PC notice them instead, and sends a picture only when the PC's own answer is not enough:
+ZeroDive checks for changes on your computer. By default, it asks the operating system what's on screen first.
 
-1. Windows tells ZeroDive the name and exact position of each button and field. That goes to the model as text, without a screenshot. A screenshot is only the fallback: when the app reports nothing, steps keep failing, the model asks to look, or you repeat a request or say it went wrong. The next request starts with the text again. `ZERODIVE_VISION=always` in `.env` sends one at every step.
+1. ZeroDive reads the names and positions of buttons and fields through Windows UI Automation or macOS Accessibility. It sends these details to the model as text. It can also send a screenshot when the app reports nothing, steps keep failing, the model asks to look, or you repeat a request or report a mistake. The next request starts with text again. Set `ZERODIVE_VISION=always` in `.env` to send a screenshot at every step.
 2. The model writes the whole plan in one reply, using names, even for buttons that are not on screen yet.
 3. Each line runs as soon as it is written. ZeroDive waits for the button, acts, and checks the result itself.
 4. The first failed line stops the plan, and the model gets the new screen and the reason.
@@ -127,10 +127,10 @@ Skydive streams video so the model notices changes. ZeroDive lets the PC notice 
 
 ## Limits
 
-- Windows only, and tested on one PC with one screen.
+- ZeroDive supports Windows and macOS. The Windows benchmarks used a single display. Multi-monitor setups are unverified.
 - Slower than Skydive at things that move, such as games and video: each look and decision takes about 2 seconds.
 - Voice is English only, and has not been tested with real people, accents or a noisy room.
-- It cannot control programs running as administrator.
+- On Windows, it cannot control programs running as administrator. On macOS, it needs [Accessibility and Screen Recording permissions](docs/mac.md#2-allow-it-to-help-you).
 
 [More limits](docs/safety.md#limits)
 
