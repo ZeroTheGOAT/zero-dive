@@ -151,7 +151,7 @@ look
 
 if MAC:
     for _old, _new in (
-            ("a Windows PC", "a Mac"), ("on this PC", "on this Mac"), ("press ctrl+s         any", "press cmd+s          any"),
+            ("a Windows PC", "a Mac"), ("press ctrl+s         any", "press cmd+s          any"),
             ("a button on the taskbar, which comes up", "an app in the Dock, which comes up"), ("the mouse onto the taskbar;", "the mouse onto the Dock;"),
             ("- Your own small chat window", """- This is a Mac: shortcuts use cmd, not ctrl (cmd+c, cmd+t, cmd+w, cmd+space). "Taskbar" means the Dock. The menuitems at the end of the list are the menu bar at the top of the screen: click one, then look or click a name inside it. Closing a window leaves its app running; only when the user wants to quit the app, press cmd+q. The Finder shows files, System Settings the settings.
 - Your own small chat window""")):
