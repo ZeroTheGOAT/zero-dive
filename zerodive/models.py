@@ -20,6 +20,8 @@ from typing import TYPE_CHECKING, Iterator
 
 import httpx
 
+from . import codex_bridge
+
 if TYPE_CHECKING:
     from .codex import Client as CodexClient
 
@@ -51,8 +53,43 @@ PROVIDERS = {
     "groq": Provider("https://api.groq.com/openai/v1", "GROQ_API_KEY"),
     "ollama": Provider("http://127.0.0.1:11434/v1", ""),
     "lmstudio": Provider("http://127.0.0.1:1234/v1", ""),
+    # OpenCode Go through the local OpenCode Go bridge (no API key: the bridge holds the OpenCode login).
+    # The fast, non-thinking Flash variant is the default computer-use brain.
+    "opencodego": Provider("http://127.0.0.1:8791/v1", "", "deepseek-v4.1-flash-fast", {"reasoning_effort": "none"}),
+    # Codex subscription (the ChatGPT login of the Codex CLI) through the bundled local OpenAI-compatible
+    # bridge on 127.0.0.1:8792 (no API key). The native "codex" provider above talks to the Codex CLI itself;
+    # keep this one too so the bridge can also serve other clients and give a model list with its own levels.
+    "codexbridge": Provider("http://127.0.0.1:8792/v1", "", "gpt-6.1-terra", {"reasoning_effort": "low"}),
     "custom": Provider("", "ZERODIVE_API_KEY"),     # address in ZERODIVE_BASE_URL
 }
+
+# Friendly names and the order Codex models are listed in (the bridge's list is merged in, so newer ones show up too).
+CODEX_MODELS = [
+    ("gpt-6.1-terra", "GPT-6.1 Terra"),
+    ("gpt-6.2-sol", "GPT-6.2 Sol"),
+    ("gpt-6.3-astra", "GPT-6.3 Astra"),
+    ("gpt-6.2-astra", "GPT-6.2 Astra"),
+    ("gpt-6.1-sol", "GPT-6.1 Sol"),
+    ("gpt-6-astra", "GPT-6 Astra"),
+    ("gpt-6-sol", "GPT-6 Sol"),
+    ("gpt-6-luna", "GPT-6 Luna"),
+    ("gpt-5.6-luna", "GPT-5.6 Luna"),
+]
+
+# OpenCode Go models known to work through the bridge. The bridge's own /models list is merged in;
+# this keeps the fast Flash variant and friends visible even though /models only lists a subset.
+OPENCODEGO_MODEL = "deepseek-v4.1-flash-fast"
+OPENCODEGO_MODELS = [
+    ("deepseek-v4.1-flash-fast", "DeepSeek V4.1 Flash Fast"),
+    ("deepseek-v4.1-flash", "DeepSeek V4.1 Flash"),
+    ("gpt-6-luna", "GPT-6 Luna"),
+    ("glm-5.4", "GLM-5.4"),
+    ("glm-5.3-fast", "GLM-5.3 Fast"),
+    ("kimi-k3.1-pro-fast", "Kimi K3.1 Pro Fast"),
+    ("kimi-k3.2-flash", "Kimi K3.2 Flash"),
+    ("minimax-m4", "MiniMax M4"),
+]
+KEYLESS = {"opencodego", "codex", "codexbridge"}         # need no API key; nothing to paste on their key page
 
 
 SPEECH_ONLY = {"mistral": Provider("https://api.mistral.ai/v1", "MISTRAL_API_KEY"), "pc": Provider("", "")}
@@ -66,7 +103,8 @@ FREE_BACKUPS = ["google/gemma-4-31b-it:free", "google/gemma-4-26b-a4b-it:free"]
 TITLES = {"deepseek": "DeepSeek", "openrouter": "OpenRouter", "openai": "OpenAI", "anthropic": "Anthropic", "gemini": "Google Gemini",
           "codex": "ChatGPT (via Codex)",
           "moonshot": "Moonshot (Kimi)", "fireworks": "Fireworks", "groq": "Groq", "ollama": "Ollama", "lmstudio": "LM Studio",
-          "custom": "Other address", "mistral": "Mistral", "pc": "This Mac" if sys.platform == "darwin" else "This PC"}
+          "opencodego": "OpenCode Go", "codexbridge": "Codex bridge", "custom": "Other address", "mistral": "Mistral",
+          "pc": "This Mac" if sys.platform == "darwin" else "This PC"}
 LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 # Thinking counts against the length of the reply, so it gets room of its own.
 ROOM = {"none": 0, "minimal": 2000, "low": 4000, "medium": 8000, "high": 12000, "xhigh": 24000, "max": 24000}
@@ -79,6 +117,12 @@ def levels_of(provider: str, model: str) -> list[str]:
         return []                    # the signed-in account's model list supplies the choices
     if provider == "deepseek":
         return ["none", "low", "high", "max"]
+    if provider == "opencodego":
+        # The OpenCode Go bridge passes reasoning_effort through. DeepSeek V4.1 Flash takes none/low/high/max.
+        return ["none", "low", "high", "max"] if "deepseek-v4.1-flash" in model.lower() else ["none", "low", "medium", "high"]
+    if provider == "codexbridge":
+        # Codex models always think at some effort; the bridge's model list says which levels each one offers.
+        return ["low", "medium", "high", "xhigh", "max"]
     if provider == "openai":
         return ["none", "low", "medium", "high", "xhigh"]
     if provider == "gemini":
@@ -160,8 +204,17 @@ def load_env(path: Path = ENV) -> None:
     load_choice()
 
 
+def bridge_up(timeout: float = 0.6) -> bool:
+    """Is the local OpenCode Go bridge answering? It needs no API key (the bridge holds the OpenCode login)."""
+    url = (CONFIG.get("ZERODIVE_OPENCODEGO_URL") or PROVIDERS["opencodego"].url).rstrip("/")
+    try:
+        return httpx.get(url + "/models", timeout=timeout).status_code == 200
+    except Exception:  # noqa: BLE001 - unreachable simply means it cannot be used
+        return False
+
+
 def pick(spec: str = "") -> tuple[str, str]:
-    """'deepseek', 'openrouter:qwen/qwen4-35b-a3b', or nothing: the first provider with a key."""
+    """'deepseek', 'openrouter:qwen/qwen4-35b-a3b', or nothing: the first provider with a key, else the local OpenCode Go bridge."""
     spec = spec or CHOICE.get("model", "") or CONFIG.get("ZERODIVE_MODEL", "")
     if spec:
         name, _, model = spec.partition(":")
@@ -174,7 +227,12 @@ def pick(spec: str = "") -> tuple[str, str]:
     for name, p in PROVIDERS.items():
         if p.key and p.model and CONFIG.get(p.key):
             return name, p.model
-    raise ModelError("no API key found. Put one in the .env file (see .env.example)")
+    # No key anywhere: the local OpenCode Go bridge needs none. Use its fast default when it is running.
+    if bridge_up():
+        return "opencodego", PROVIDERS["opencodego"].model
+    if codex_bridge.health():
+        return "codexbridge", PROVIDERS["codexbridge"].model
+    raise ModelError("no API key found. Put one in the .env file (see .env.example), or run the OpenCode Go bridge")
 
 
 @dataclass
@@ -193,7 +251,15 @@ def provider_of(name: str) -> Provider:
 def address(provider: str) -> tuple[str, dict]:
     """Where a provider is, and the headers it wants."""
     p = provider_of(provider)
-    url = (CONFIG.get("ZERODIVE_BASE_URL", "") if provider == "custom" else p.url).rstrip("/")
+    if provider == "custom":
+        url = CONFIG.get("ZERODIVE_BASE_URL", "")
+    elif provider == "opencodego":
+        url = CONFIG.get("ZERODIVE_OPENCODEGO_URL") or p.url
+    elif provider == "codexbridge":
+        url = CONFIG.get("ZERODIVE_CODEX_URL") or codex_bridge.base_url()
+    else:
+        url = p.url
+    url = url.rstrip("/")
     if not url:
         raise ModelError("the address (ZERODIVE_BASE_URL) is not set")
     key = CONFIG.get(p.key, "") if p.key else ""
@@ -223,7 +289,15 @@ def _rows(provider: str, params: dict | None = None) -> list[dict]:
     try:
         r = httpx.get(url + "/models", headers=headers, params={"limit": 1000} if provider == "anthropic" else params, timeout=20)
     except httpx.HTTPError as e:
+        if provider == "codexbridge":
+            raise ModelError("The Codex bridge is not running. Open Provider, choose Codex bridge and press Quick bridge.") from e
         raise ModelError(f"{title} is not running on this computer" if provider in ("ollama", "lmstudio") else f"could not reach {title}") from e
+    if provider == "codexbridge" and r.status_code != 200:
+        try:
+            why = r.json()["error"]["message"]
+        except (ValueError, KeyError, TypeError):
+            why = f"status {r.status_code}"
+        raise ModelError(f"Codex bridge: {why}", r.status_code)
     if r.status_code in (400, 401, 403):
         raise ModelError(f"{title} did not accept the key", 401)
     try:
@@ -250,6 +324,15 @@ def ears() -> str:
 def listens_live(spec: str) -> bool:
     """Does it write the words down while they are spoken? The others get the finished sentence."""
     return spec.startswith("openrouter:inworld/") and "realtime" in spec
+
+
+def model_title(provider: str, name: str) -> str:
+    """A friendly name for a model, where this fork knows one."""
+    if provider == "opencodego":
+        return dict(OPENCODEGO_MODELS).get(name, name)
+    if provider == "codexbridge":
+        return dict(CODEX_MODELS).get(name, name)
+    return name.rpartition("/")[2]
 
 
 def speech_title(spec: str) -> str:
@@ -308,10 +391,47 @@ def list_transcribers(provider: str) -> list[Offer]:
     return sorted(found.values(), key=lambda o: (-float(o.created) if isinstance(o.created, (int, float)) else 0, o.title.lower()))
 
 
+def _opencodego_models() -> list[Offer]:
+    """Models offered through the OpenCode Go bridge: its /models list plus the fast ones known to work."""
+    by_id: dict[str, Offer] = {}
+    for m in _rows("opencodego"):
+        name = str(m.get("id") or "").removeprefix("models/")
+        if name:
+            by_id[name] = Offer(name, name)
+    for name, title in OPENCODEGO_MODELS:
+        offer = by_id.get(name) or Offer(name, title)
+        if offer.title == offer.id:
+            offer.title = title
+        by_id[name] = offer
+    order = {name: i for i, (name, _) in enumerate(OPENCODEGO_MODELS)}
+    return sorted(by_id.values(), key=lambda o: (order.get(o.id, len(order)), o.title.lower()))
+
+
+def _codex_models() -> list[Offer]:
+    """Models the signed-in Codex subscription offers, through the local bridge. Levels and vision come from
+    the bridge's own model list; nothing has an effort 'none', so quick mode is not used with them."""
+    by_id: dict[str, Offer] = {}
+    for m in _rows("codexbridge"):
+        name = str(m.get("id") or "").strip()
+        if not name:
+            continue
+        levels = [str(x) for x in (m.get("levels") or []) if str(x) in LEVELS] or ["low", "medium", "high"]
+        by_id[name] = Offer(name, dict(CODEX_MODELS).get(name) or str(m.get("title") or name),
+                            vision=bool(m.get("vision", True)), levels=levels, most=0)
+    if not by_id:
+        raise ModelError("The Codex bridge listed no models. Check that Codex is signed in: run codex login.")
+    order = {name: i for i, (name, _) in enumerate(CODEX_MODELS)}
+    return sorted(by_id.values(), key=lambda o: (order.get(o.id, len(order)), o.title.lower()))
+
+
 def list_models(provider: str) -> list[Offer]:
+    if provider == "opencodego":
+        return _opencodego_models()
     if provider == "codex":
         from .codex import offers
         return offers()
+    if provider == "codexbridge":
+        return _codex_models()
     found = []
     for m in _rows(provider):
         name = str(m.get("id", "")).removeprefix("models/")
@@ -362,7 +482,7 @@ class Model:
         known = known or {}
         p = PROVIDERS[self.provider]
         self.url, headers = ("", {}) if self.provider == "codex" else address(self.provider)
-        self.title = known.get("title") or self.name.rpartition("/")[2]
+        self.title = known.get("title") or model_title(self.provider, self.name)
         self.levels = known["levels"] if known.get("levels") is not None else None if self.provider == "openrouter" else levels_of(self.provider, self.name)
         self.most = known.get("most") or 0
         self.effort, self.refused = effort, False
@@ -391,6 +511,7 @@ class Model:
         else:
             self.http = httpx.Client(http2=True, headers=headers, timeout=httpx.Timeout(180 if self.room else 60, connect=10),
                                      limits=httpx.Limits(keepalive_expiry=300))
+        self._prime_lock, self._primed_at, self._primed_system = threading.Lock(), 0.0, ""   # see prime()
         saved = {}
         if SETTINGS.exists():
             saved = json.loads(SETTINGS.read_text(encoding="utf-8")).get(f"{self.provider}:{self.name}", {})
@@ -443,6 +564,43 @@ class Model:
             self.http.head(self.url + "/models", timeout=5)
         except httpx.HTTPError:
             pass
+
+    # How long a provider is assumed to keep a prompt cache warm without a request to that prompt.
+    CACHE_TTL = 240.0
+
+    def _system_message(self, system: str) -> dict:
+        """The system prompt as a message. The text is never altered, so it stays a stable cacheable prefix.
+        OpenRouter's Anthropic and Gemini models need an explicit cache breakpoint; every other provider
+        (OpenAI, DeepSeek, OpenCode Go, Groq, local servers, ...) caches a repeated prefix by itself."""
+        if self.provider == "openrouter" and re.match(r"^(anthropic/|google/gemini)", self.name.lower()):
+            return {"role": "system", "content": [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]}
+        return {"role": "system", "content": system}
+
+    def prime(self, system: str, ttl: float | None = None) -> bool:
+        """Warm the connection and the provider's prompt cache for `system` in the background.
+
+        It sends one tiny request whose first message is the exact system prompt of a real task, so the
+        provider writes that prefix into its cache before the user's first request needs it. It does not
+        touch the agent's timing or request state. Skipped when this model already used the same system
+        prompt within the cache lifetime. Returns True when a priming request was started."""
+        ttl = self.CACHE_TTL if ttl is None else ttl
+        if not system or self.provider == "codex":
+            return False
+        now = time.monotonic()
+        with self._prime_lock:
+            if self._primed_system == system and now - self._primed_at < ttl:
+                return False
+            self._primed_system, self._primed_at = system, now
+        body = {"model": self.name, "stream": False, "max_tokens": 32,
+                "messages": [self._system_message(system), {"role": "user", "content": "ok"}]}
+
+        def work():
+            try:
+                self.http.post(self.url + "/chat/completions", json={**body, **(self.quick or self.extra)}, timeout=30)
+            except Exception:  # noqa: BLE001 - warming is best effort and must never raise
+                pass
+        threading.Thread(target=work, daemon=True).start()
+        return True
 
     def save_scale(self, scale: str, swap: bool) -> None:
         self.scale, self.swap, self.calibrated = scale, swap, True
@@ -507,9 +665,10 @@ class Model:
                 content += [{"type": "text", "text": words}] if words else []
                 content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + picture}})
         body = {"model": self.name, "stream": True, "max_tokens": max_tokens if quick else self._length(max_tokens + room), "stream_options": {"include_usage": True},
-                "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
+                "messages": [self._system_message(system), {"role": "user", "content": content}]}
         self.timing, unseen = Timing(), False
         t = self.timing
+        self._primed_system, self._primed_at = system, time.monotonic()      # a real request keeps the prompt cache warm too
         for attempt in range(4):
             go_on()
             started, got_text, ended, complete = time.perf_counter(), False, "", False
@@ -560,7 +719,12 @@ class Model:
                             raise ModelError(f"{self.provider}: {str(chunk['error'])[:300]}")
                         if use := chunk.get("usage"):
                             t.tokens_in, t.tokens_out = use.get("prompt_tokens", 0), use.get("completion_tokens", 0)
-                            t.tokens_cached = (use.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
+                            # Every provider names cached prompt tokens differently: OpenRouter and OpenAI
+                            # under prompt_tokens_details, DeepSeek as prompt_cache_hit_tokens, Anthropic-style
+                            # gateways as cache_read_input_tokens. Read all of them so cache hits show up everywhere.
+                            details = use.get("prompt_tokens_details") or {}
+                            t.tokens_cached = int(details.get("cached_tokens") or use.get("prompt_cache_hit_tokens")
+                                                  or use.get("cache_read_input_tokens") or 0)
                         for choice in chunk.get("choices") or []:
                             delta = choice.get("delta") or {}
                             piece = delta.get("content")
@@ -605,6 +769,9 @@ class Model:
     def _drop_unsupported(self, problem: str, body: dict, words: int = 1200) -> bool:
         """Some models reject the thinking switch or an optional field. Drop what is named and try again."""
         low = problem.lower()
+        if isinstance(body["messages"][0].get("content"), list) and any(w in low for w in ("cache", "content", "system", "text")):
+            body["messages"][0]["content"] = body["messages"][0]["content"][0].get("text", "")   # no cache breakpoint; try plain
+            return True
         for name in list(self.extra):
             if name in low or ("reasoning" in name and "reasoning" in low) or ("thinking" in name and "thinking" in low):
                 del self.extra[name]
@@ -618,7 +785,7 @@ class Model:
             body["messages"][1]["content"] = [content[0], content[-1]]        # perhaps it takes only one picture
             return True
         if isinstance(content, list) and "image" in low:
-            body["messages"][1]["content"], self.vision = content[0]["text"] + UNSENT, False
+            body["messages"][1]["content"], self.vision = content[0]["text"] + UNSENT, False      # it cannot see pictures
             return True
         if "max_completion_tokens" in low and "max_tokens" in body:
             body["max_completion_tokens"] = body.pop("max_tokens")

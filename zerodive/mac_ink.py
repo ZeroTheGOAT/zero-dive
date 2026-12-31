@@ -53,6 +53,10 @@ class Canvas(ink.Shapes):
         high = AppKit.NSScreen.screens()[0].frame().size.height
         self.window.setFrame_display_(((self.x, high - self.y - self.h), (self.w, self.h)), False)
 
+    def move(self, x: int, y: int) -> None:
+        """Put the picture somewhere else. show() places the window at self.x, self.y."""
+        self.x, self.y = int(x), int(y)
+
     def show(self) -> None:
         Q.CATransaction.begin()
         Q.CATransaction.setDisableActions_(True)

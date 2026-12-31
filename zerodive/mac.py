@@ -633,23 +633,67 @@ def announce(hwnd: int, text: str) -> None:
         {AppKit.NSAccessibilityAnnouncementKey: text, AppKit.NSAccessibilityPriorityKey: AppKit.NSAccessibilityPriorityHigh})
 
 
-def hotkey(pressed, shifted, taken) -> None:
-    """Deliver the shortcuts on the Mac main thread, even when Tk timers are delayed."""
-    from .mac_input import KEYS
+# Hardware key codes of an ANSI Mac keyboard, for the configurable summon shortcut.
+_MAC_KEYS = {
+    "Space": 49, "Tab": 48, "Enter": 36, "Backspace": 51, "Insert": 114, "Delete": 117, "Home": 115, "End": 119,
+    "PageUp": 116, "PageDown": 121, "Up": 126, "Down": 125, "Left": 123, "Right": 124,
+    "A": 0, "S": 1, "D": 2, "F": 3, "H": 4, "G": 5, "Z": 6, "X": 7, "C": 8, "V": 9, "B": 11, "Q": 12, "W": 13,
+    "E": 14, "R": 15, "Y": 16, "T": 17, "1": 18, "2": 19, "3": 20, "4": 21, "6": 22, "5": 23, "=": 24, "9": 25,
+    "7": 26, "-": 27, "8": 28, "0": 29, "]": 30, "O": 31, "U": 32, "[": 33, "I": 34, "P": 35, "L": 37, "J": 38,
+    "'": 39, "K": 40, ";": 41, "\\": 42, ",": 43, "/": 44, "N": 45, "M": 46, ".": 47, "`": 50,
+    "F1": 122, "F2": 120, "F3": 99, "F4": 118, "F5": 96, "F6": 97, "F7": 98, "F8": 100, "F9": 101, "F10": 109,
+    "F11": 103, "F12": 111, "F13": 105, "F14": 107, "F15": 113, "F16": 106, "F17": 64, "F18": 79, "F19": 80, "F20": 90,
+}
 
+
+def hotkey(pressed, shifted, taken, summon=None, spec="", report=None, stop=None) -> None:
+    """Poll global shortcuts until stop is set (see win32.hotkey for the callbacks).
+
+    Control+Option+G calls pressed(), with Shift as well it calls shifted(); `spec` (e.g.
+    "Ctrl+Alt+Space", Option and Cmd on a Mac) calls summon(). report(ok, problem) says whether
+    the summon shortcut can be watched here. Another program's hold on a shortcut cannot be
+    told apart by polling, so taken() is never called on a Mac. Callbacks go to the Mac main
+    thread, even when Tk timers are delayed."""
+    from . import shortcuts
+    from .mac_input import KEYS
     main = NSOperationQueue.mainQueue()
-    wanted = Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskAlternate
+    state = Quartz.kCGEventSourceStateCombinedSessionState      # as for Esc; on some Macs the other state misses keys
+    cmd = Quartz.kCGEventFlagMaskCommand
+    base = Quartz.kCGEventFlagMaskControl | Quartz.kCGEventFlagMaskAlternate
     shift = Quartz.kCGEventFlagMaskShift
-    mask = wanted | shift | Quartz.kCGEventFlagMaskCommand
-    state, was = Quartz.kCGEventSourceStateCombinedSessionState, False      # as for Esc; on some Macs the other state misses keys
-    while True:
+    mask = base | shift | cmd
+    special, was_special = None, False
+    if summon is not None:
+        canon = shortcuts.normalize(spec or shortcuts.DEFAULT_SUMMON)
+        parsed = shortcuts.parse(canon) if canon else None
+        ok, problem = False, "That shortcut is not supported."
+        if parsed:
+            mods, key = parsed
+            code = _MAC_KEYS.get(key)
+            if code is None:
+                problem = "That key cannot be used in a global shortcut on this Mac."
+            else:
+                flags = {"Ctrl": Quartz.kCGEventFlagMaskControl, "Alt": Quartz.kCGEventFlagMaskAlternate,
+                         "Shift": Quartz.kCGEventFlagMaskShift, "Win": Quartz.kCGEventFlagMaskCommand}
+                special, ok, problem = (sum(flags[m] for m in mods), code), True, ""
+        if report is not None:
+            report(ok, problem)
+    was = False
+    while not (stop is not None and stop.is_set()):
         time.sleep(0.015)                # a quick press is down for only 50 ms
-        now = Quartz.CGEventSourceKeyState(state, KEYS["g"])
+        now = Quartz.kCGEventSourceKeyState(state, KEYS["g"])
         if now and not was:
             flags = Quartz.CGEventSourceFlagsState(state) & mask
-            if flags in (wanted, wanted | shift):
+            if flags in (base, base | shift):
                 main.addOperationWithBlock_(shifted if flags & shift else pressed)
         was = now
+        if special is not None:
+            want, code = special
+            held = Quartz.CGEventSourceFlagsState(state) & mask
+            now = bool(held == want and Quartz.CGEventSourceKeyState(state, code))
+            if now and not was_special:
+                main.addOperationWithBlock_(summon)
+            was_special = now
 
 
 # --- opening things -----------------------------------------------------------------------------

@@ -48,6 +48,12 @@ for _name, _args, _res in [
 ]:
     _f = getattr(user32, _name)
     _f.argtypes, _f.restype = _args, _res
+user32.RegisterHotKey.argtypes = [w.HWND, ctypes.c_int, w.UINT, w.UINT]
+user32.RegisterHotKey.restype = w.BOOL
+user32.UnregisterHotKey.argtypes = [w.HWND, ctypes.c_int]
+user32.UnregisterHotKey.restype = w.BOOL
+user32.PeekMessageW.argtypes = [ctypes.POINTER(w.MSG), w.HWND, w.UINT, w.UINT, w.UINT]
+user32.PeekMessageW.restype = w.BOOL
 dwmapi.DwmGetWindowAttribute.argtypes = [w.HWND, w.DWORD, ctypes.c_void_p, w.DWORD]
 kernel32.GlobalLock.argtypes, kernel32.GlobalLock.restype = [w.HANDLE], ctypes.c_void_p
 kernel32.GlobalUnlock.argtypes = [w.HANDLE]
@@ -493,18 +499,76 @@ def take_keyboard(hwnd: int) -> None:
     activate(hwnd)
 
 
-def hotkey(pressed, shifted, taken) -> None:
-    """Calls pressed() at every Ctrl+Alt+G and shifted() with Shift as well, and does not return.
-    taken(True) or taken(False): another program has the one with Shift, or the one without."""
-    mine = {1: pressed, 2: shifted}
-    for number in (1, 2):
-        if not user32.RegisterHotKey(None, number, 0x0001 | 0x0002 | 0x4000 | (0x0004 if number == 2 else 0), ord("G")):
-            del mine[number]
-            taken(number == 2)
+_VK_NAMED = {
+    "Space": 0x20, "Tab": 0x09, "Enter": 0x0D, "Backspace": 0x08, "Insert": 0x2D, "Delete": 0x2E,
+    "Home": 0x24, "End": 0x23, "PageUp": 0x21, "PageDown": 0x22, "Up": 0x26, "Down": 0x28, "Left": 0x25, "Right": 0x27,
+    ",": 0xBC, ".": 0xBE, "/": 0xBF, ";": 0xBA, "'": 0xDE, "[": 0xDB, "]": 0xDD, "\\": 0xDC, "-": 0xBD, "=": 0xBB, "`": 0xC0,
+}
+_HOTKEY_MODS = {"Alt": 0x0001, "Ctrl": 0x0002, "Shift": 0x0004, "Win": 0x0008}
+_MOD_NOREPEAT = 0x4000
+
+
+def _vk(key: str) -> int | None:
+    """Virtual-key code for a key token from shortcuts.parse."""
+    if len(key) == 1 and key.isascii() and key.isalnum():
+        return ord(key.upper())
+    if key in _VK_NAMED:
+        return _VK_NAMED[key]
+    m = re.fullmatch(r"F([1-9]|1[0-9]|2[0-4])", key)
+    if m:
+        return 0x70 + int(m.group(1)) - 1
+    return None
+
+
+def hotkey(pressed, shifted, taken, summon=None, spec="", report=None, stop=None) -> None:
+    """Listen for global shortcuts until stop is set (a threading.Event), then unregister and return.
+
+    - Ctrl+Alt+G calls pressed(); Ctrl+Alt+Shift+G calls shifted(). taken(shifted) says another
+      program holds one of those two.
+    - `spec` (e.g. "Ctrl+Alt+Space" from shortcuts) calls summon(). report(ok, problem) says
+      whether it could be registered; when it cannot, the fixed two still work.
+    """
+    from . import shortcuts
+
+    mine = {}
+    if user32.RegisterHotKey(None, 1, _HOTKEY_MODS["Alt"] | _HOTKEY_MODS["Ctrl"] | _MOD_NOREPEAT, ord("G")):
+        mine[1] = pressed
+    else:
+        taken(False)
+    if user32.RegisterHotKey(None, 2, _HOTKEY_MODS["Alt"] | _HOTKEY_MODS["Ctrl"] | _HOTKEY_MODS["Shift"] | _MOD_NOREPEAT, ord("G")):
+        mine[2] = shifted
+    else:
+        taken(True)
+    if summon is not None:
+        canon = shortcuts.normalize(spec or shortcuts.DEFAULT_SUMMON)
+        parsed = shortcuts.parse(canon) if canon else None
+        ok, problem = False, "That shortcut is not supported."
+        if parsed:
+            mods, key = parsed
+            vk = _vk(key)
+            flags = _MOD_NOREPEAT | sum(_HOTKEY_MODS[m] for m in mods)
+            if vk is None:
+                problem = "That key cannot be used in a global shortcut."
+            elif user32.RegisterHotKey(None, 3, flags, vk):
+                mine[3] = summon
+                ok, problem = True, ""
+            else:
+                problem = f"{shortcuts.display(canon)} is already used by another program or Windows."
+        if report is not None:
+            report(ok, problem)
     msg = w.MSG()
-    while mine and user32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
-        if msg.message == 0x0312 and msg.wParam in mine:
-            mine[msg.wParam]()
+    try:
+        while not (stop is not None and stop.is_set()):
+            while user32.PeekMessageW(ctypes.byref(msg), None, 0, 0, 1):     # PM_REMOVE
+                if msg.message == 0x0312 and msg.wParam in mine:             # WM_HOTKEY
+                    try:
+                        mine[msg.wParam]()
+                    except Exception:  # noqa: BLE001 - a callback must not stop the listener
+                        pass
+            time.sleep(0.02)
+    finally:
+        for number in mine:
+            user32.UnregisterHotKey(None, number)
 
 
 def missing_permissions(ask: bool = False) -> list[str]:

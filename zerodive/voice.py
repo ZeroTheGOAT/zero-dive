@@ -28,10 +28,11 @@ from pathlib import Path
 import numpy as np
 
 from .allow import grants
-from . import natural
+from . import microphone, natural
 from .models import CONFIG, EARS, PC_EARS, ROOT, _reason, address, can_hear, listens_live
 
 RATE, BLOCK = 16000, 512         # 32 ms per block
+_PLAYING = 0                     # speech clips playing through sounddevice right now (PortAudio must not be re-initialized then)
 PHANTOMS = {"thank you", "thanks", "thanks for watching", "thank you for watching", "you", "bye", "bye bye"}
 UNFINISHED = re.compile(r"(?:\b(?:uh+|um+|and|or|but|the|a|an|to|my|your|of|with|for|can you|could you|i want|i want you|show me|where is)"
                         r"|^(?:open|click|type|search|find|press|select|minimize|mark))$")
@@ -942,6 +943,9 @@ class Ear:
         self.last_voice = time.perf_counter()
         self._blocks: queue.Queue = queue.Queue()
         self._stream = None
+        self.device = ""                 # which microphone was opened (its device name, "default", or "")
+        self._mic_sig = None             # the Windows capture endpoints seen when it was opened (for hot-plug switching)
+        self.unmuted = False             # Windows had the chosen microphone muted, and it was turned back on
         self._jobs: queue.Queue = queue.Queue()
         self._reset()
         threading.Thread(target=self._listen, daemon=True).start()
@@ -956,11 +960,37 @@ class Ear:
         if not self._stream:
             import sounddevice as sd
             self.last_voice = time.perf_counter()
-            self._stream = sd.InputStream(samplerate=RATE, blocksize=BLOCK, channels=1, dtype="float32",
-                                          callback=lambda data, *_: self._blocks.put(data[:, 0].copy()))
-            self._stream.start()
+            self.unmuted = False
+            callback = lambda data, *_: self._blocks.put(data[:, 0].copy())
+            # A plugged-in headset microphone wins over the built-in one; each open looks at the devices again.
+            self._stream, self.device = microphone.open_input(sd, callback, RATE, BLOCK, prefer=CONFIG.get("ZERODIVE_MIC", ""),
+                                                              refresh=not _PLAYING)
+            self._mic_sig = microphone.capture_signature()
+            # A microphone Windows holds muted opens fine but records only silence: turn it back on.
+            self.unmuted = microphone.unmute(self.device)
             if self.live:
                 self.live.want(True)
+
+    def watch(self) -> str:
+        """Called now and then while listening: did Windows' microphones change (a headset plugged in or removed)?
+        If so the microphone is chosen again, so a newly plugged headset takes over by itself. A microphone that was
+        muted meanwhile is unmuted. Returns the new device name when it changed, else ''. Does nothing while a
+        speech clip is playing."""
+        if not self._stream or _PLAYING:
+            return ""
+        sig = microphone.capture_signature()          # Windows Core Audio only: cheap, does not touch PortAudio
+        if sig is None:
+            return ""
+        if self._mic_sig is None:
+            self._mic_sig = sig
+            return ""
+        if sig == self._mic_sig:
+            self.unmuted = microphone.unmute(self.device)     # the headset's mute switch, or Sound settings
+            return ""
+        before = self.device
+        self.close()
+        self.open()                                   # refreshes the device list and ranks again (headset first)
+        return self.device if self.device != before else ""
 
     def close(self) -> None:
         stream, self._stream = self._stream, None
@@ -1400,13 +1430,18 @@ class Mouth:
                 os.unlink(name)
             return
         import sounddevice as sd
+        global _PLAYING
         step = natural.RATE // 25        # 40 ms
-        with sd.OutputStream(samplerate=natural.RATE, channels=1, dtype="float32", latency=0.12) as out:
-            for at in range(0, len(sound), step):
-                if stopped():
-                    out.abort()
-                    return
-                out.write(np.ascontiguousarray(sound[at:at + step, None], "float32"))
+        _PLAYING += 1                    # the microphone must not re-initialize PortAudio while this clip plays
+        try:
+            with sd.OutputStream(samplerate=natural.RATE, channels=1, dtype="float32", latency=0.12) as out:
+                for at in range(0, len(sound), step):
+                    if stopped():
+                        out.abort()
+                        return
+                    out.write(np.ascontiguousarray(sound[at:at + step, None], "float32"))
+        finally:
+            _PLAYING -= 1
 
     def _run(self) -> None:
         built_in = self._mac() if sys.platform == "darwin" else self._windows()

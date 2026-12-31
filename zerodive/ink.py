@@ -186,6 +186,10 @@ class Canvas(Shapes):
         if yes:
             self.user.SetWindowPos(self.hwnd, -1, 0, 0, 0, 0, 0x13)
 
+    def move(self, x: int, y: int) -> None:
+        """Put the picture somewhere else. The next show() (UpdateLayeredWindow with its destination point) moves it."""
+        self.x, self.y = int(x), int(y)
+
     def pump(self) -> None:
         msg = w.MSG()
         while self.user.PeekMessageW(byref(msg), None, 0, 0, 1):

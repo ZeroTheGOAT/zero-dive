@@ -338,6 +338,7 @@ class Screen:
         return self._last
 
     def crop(self, rect: desktop.Rect, fresh: bool = False) -> tuple[np.ndarray, desktop.Rect]:
+        rect = (int(round(rect[0])), int(round(rect[1])), int(round(rect[2])), int(round(rect[3])))
         if MAC or self._cam is None:
             return self._part(rect)
         before = self.count
@@ -360,6 +361,7 @@ class Screen:
         """Grey out our own bar. Screen recorders see it, but ZeroDive must not read it or take its animation for a change."""
         copied = False
         for l, t, r, b in self.covered():
+            l, t, r, b = int(round(l)), int(round(t)), int(round(r)), int(round(b))
             l, t = max(l - rect[0], 0), max(t - rect[1], 0)
             r, b = min(r - rect[0], img.shape[1]), min(b - rect[1], img.shape[0])
             if r > l and b > t:
@@ -494,8 +496,9 @@ def words_of(controls: list[Control]) -> str:
 
 
 class Eyes:
-    def __init__(self):
-        self.screen = Screen()
+    def __init__(self, screen: bool = True):
+        # `screen=False`: only the control reader, for a background observer that never takes pictures.
+        self.screen = Screen() if screen else None
         self.reader = ControlReader()
 
     def close(self) -> None:

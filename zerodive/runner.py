@@ -292,9 +292,12 @@ class Runner(Selecting, Reflex):
     STILL = 2.5      # a screen without any movement for this long is not loading any more
     REACT = 0.7      # how long an app gets to show a reaction
     FIND = 4.0       # how long to wait for a control to appear
+    FRESH = 1.2      # a scene read after the last input is reused for the next turn only while younger than this
     CALM = 0.15      # the picture stands still when nothing has moved for this long
 
     MARK_SECONDS = 120
+    proof: tuple[Scene, float] | None = None   # the freshest scene the runner itself read after an input
+    used_prefetched = ""                       # "stream" | "proof" when the last look reused a read instead of reading
 
     def __init__(self, eyes: Eyes, hands: Hands, confirm=None, log=None, overlay: Overlay | None = None):
         self.overlay = overlay
@@ -355,6 +358,12 @@ class Runner(Selecting, Reflex):
         self.changes = Changes()
         self.seen_sequence = self.message_calls = 0
         self.deadline = None
+        self.proof, self.used_prefetched = None, ""     # see look(), _noted()
+
+    def _noted(self, scene: Scene) -> Scene:
+        """Remember the scene just read after an input; the next turn may use it instead of reading again."""
+        self.proof = (scene, time.perf_counter())
+        return scene
 
     @staticmethod
     def _field_key(scene: Scene, field: Control) -> tuple:
@@ -517,6 +526,7 @@ class Runner(Selecting, Reflex):
 
     def run(self, action: Action) -> Result:
         start, first = time.perf_counter(), self.hands.sent
+        self.proof = None                # whatever is read or proven from here on belongs to this action
         was = self.steps.before(action)
         if action.verb not in ("expect", "wait"):
             self.watch.acts(action)
@@ -557,6 +567,24 @@ class Runner(Selecting, Reflex):
         result.ms = (time.perf_counter() - start) * 1000
         return result
 
+    @staticmethod
+    def _front_hwnd() -> int:
+        """The window the model should work in: the window in front, or the one behind ZeroDive's own card."""
+        hwnd = desktop.foreground()
+        if hwnd and desktop.pid_of(hwnd) in desktop.OWN_PIDS:
+            hwnd = next((x.hwnd for x in desktop.windows()), 0)
+        return hwnd
+
+    def _reusable(self, scene: Scene | None, now: float) -> bool:
+        """Can this earlier read stand in for a fresh one right now? (fork: live observer / proof-scene reuse)"""
+        if scene is None or not scene.readable or not scene.window or now - scene.taken > self.FRESH:
+            return False
+        if scene.window.hwnd != self._front_hwnd():
+            return False
+        # A browser whose tree was never warmed still gets its normal first read, which builds it.
+        return not (scene.window.hwnd not in self._awake and scene.window.cls.startswith(("Chrome_WidgetWin", "Mozilla"))
+                    and sum(c.role in ACTIONABLE for c in scene.controls) < 12)
+
     def _note_new(self, scene: Scene) -> None:
         """When did the words come up that were not there at the last look? No earlier than that look."""
         old = {(c.role, c.name) for c in self.seen.controls} if self.seen else None
@@ -567,26 +595,39 @@ class Runner(Selecting, Reflex):
     _looked = 0.0
     JUST = 8.0      # seconds: an event that came up while the model was still writing what to wait for
 
-    def look(self) -> Scene:
-        """Fresh scene for the model. Chromium builds its control tree on first request, so give it a moment."""
+    def look(self, prefetched: Scene | None = None) -> Scene:
+        """Fresh scene for the model. Chromium builds its control tree on first request, so give it a moment.
+        `prefetched` is a scene another reader took after the last input; the runner's own proof scene is
+        used the same way. Either is taken only when it is fresh and still the window in front, so the
+        common case of "the action was just proven" skips a second, identical read; otherwise this reads."""
         # Questions follow the user's current window. Forget any pending
         # focus restoration so a later action cannot target the old one.
+        meddled = self.hands.meddled
         if not self.answering:
             self.hands.regain()
-        elif self.hands.meddled:
+        elif meddled:
             self.hands.go_back_to(0)
         self.hands.meddled = False
-        scene = self.eyes.scene(1.0)
-        end = time.perf_counter() + 1.2
-        while (scene.window and scene.window.hwnd not in self._awake
-               and scene.window.cls.startswith(("Chrome_WidgetWin", "Mozilla"))
-               and not webosu.active(scene)
-               and sum(c.role in ACTIONABLE for c in scene.controls) < 12 and time.perf_counter() < end):
-            self.hands.sleep(0.12)
-            newer = self.eyes.scene(1.0)
-            if len(newer.controls) == len(scene.controls) and len(newer.controls) > 25:
-                break
-            scene = newer
+        self.used_prefetched = ""
+        now = time.perf_counter()
+        scene, proof = None, self.proof
+        if not meddled:
+            if self._reusable(prefetched, now):
+                scene, self.used_prefetched = prefetched, "stream"
+            elif proof is not None and self._reusable(proof[0], now):
+                scene, self.used_prefetched = proof[0], "proof"
+        if scene is None:
+            scene = self.eyes.scene(1.0)
+            end = time.perf_counter() + 1.2
+            while (scene.window and scene.window.hwnd not in self._awake
+                   and scene.window.cls.startswith(("Chrome_WidgetWin", "Mozilla"))
+                   and not webosu.active(scene)
+                   and sum(c.role in ACTIONABLE for c in scene.controls) < 12 and time.perf_counter() < end):
+                self.hands.sleep(0.12)
+                newer = self.eyes.scene(1.0)
+                if len(newer.controls) == len(scene.controls) and len(newer.controls) > 25:
+                    break
+                scene = newer
         if scene.window:
             self._awake.add(scene.window.hwnd)
         self._note_new(scene)
@@ -982,6 +1023,7 @@ class Runner(Selecting, Reflex):
         if self._lively:
             seconds = min(seconds, 0.3)      # it did not stand still the last time either
         rect, end = desktop.frame_rect(window), time.perf_counter() + seconds
+        self.proof = None               # the screen is moving: whatever was read before is no longer the screen now
         # Compared with how it was when it came to rest, not with the look before, so that a slow movement adds up.
         rest, since, moving = self.eyes.screen.thumb(rect), time.perf_counter(), False
         while (now := time.perf_counter()) < end and now - since < self.CALM:
@@ -1024,7 +1066,7 @@ class Runner(Selecting, Reflex):
         while True:
             self.hands.sleep(0.015)
             self.hands.regain()          # a click by the user must not pass for our own success
-            scene = self.eyes.scene()
+            scene = self._noted(self.eyes.scene())
             if before.window and not desktop.shown(before.window.hwnd):
                 self.closed = (before.window.hwnd, before.window.title)
                 return Result("ok", f'that closed "{before.window.title[:60]}"; now in front: "{desktop.title(desktop.foreground())[:60]}"', proves=True)
@@ -1747,7 +1789,7 @@ class Runner(Selecting, Reflex):
             end = time.perf_counter() + (0.3 if unseen else 1.0)
             while time.perf_counter() < end:
                 self.hands.sleep(0.03)
-                after = self.eyes.scene()
+                after = self._noted(self.eyes.scene())
                 f = after.focused
                 # TextEdit may report the updated document before it reports
                 # focus again. Verify only the original field in the same window.
@@ -2519,9 +2561,9 @@ class Runner(Selecting, Reflex):
                     last, moved, window = now, time.perf_counter(), desktop.foreground()
                 elif time.perf_counter() - moved > still:
                     return Result("fail", bad + f", and nothing has moved for {still:g} seconds")
-            scene = self._there(mine[0]) if mine else self.eyes.scene()
+            scene = self._noted(self._there(mine[0]) if mine else self.eyes.scene())
             if scene.readable and test(scene):
-                return Result("ok", good + back())
+                return Result("ok", good + back(), scene=scene)
             if watched and time.perf_counter() - looked > 0.25 and not (mine and self.hands.meddled):
                 up = self.watch.check(watched, not self.hurry)
                 if up:
@@ -2582,8 +2624,9 @@ class Runner(Selecting, Reflex):
                     return True
         return False
 
-    def is_news(self, a: Action) -> bool:
-        """Was this not yet so on the screen the model was shown? Only then does it prove that the actions since did something."""
+    def is_news(self, a: Action, scene: Scene | None = None) -> bool:
+        """Was this not yet so on the screen the model was shown? Only then does it prove that the actions since did something.
+        `scene` is the read that just proved the expectation; without it, the screen is read once more."""
         if a.words[0] == "gone" and self._was_closed(a.text):
             return True
         if not self.seen or not self.holds(a, self.seen):
@@ -2593,7 +2636,7 @@ class Runner(Selecting, Reflex):
         # The word was there before, but perhaps not in this text: "2 guesses left" after "3 guesses left".
         want = norm(a.text)
         found = lambda scene: {_timeless(x) for c in scene.controls for x in (c.name, c.value) if want in norm(x)}
-        return bool(found(self.eyes.scene()) - found(self.seen))
+        return bool(found(scene if scene is not None else self.eyes.scene()) - found(self.seen))
 
     def _was_closed(self, name: str) -> bool:
         """Right after closing Calculator, gone "Calculator" means its window, not that word in the window behind it."""

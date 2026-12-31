@@ -19,6 +19,7 @@ from .instructions import Instructions, POLITE as _POLITE
 from .live import LiveVision, different, sample
 from .observation import deadline_for
 from .recall import Recall
+from .scene_stream import SceneStream
 from .workflows import COMMAND, WorkflowError, Workflows
 from .allow import Allowed
 from .models import CONFIG, COORDS, ROOT, TITLES, IncompleteReply, Model, ModelError, lines
@@ -206,7 +207,10 @@ look
     wait_rule="wait 45s             when only a picture shows how long it takes; then you get the new screen",
     screen_rules="""- You normally get no screenshot: the list is what the computer itself reports, with the exact place of everything, and it is quicker. Act on it. Write look only when the list cannot tell you what to do, or when the user says that you did something wrong and you have no screenshot.
 - You see pictures, photos, maps and video only in a screenshot, never in the list. When the next step depends on what a picture shows, end your lines with look, and decide when you have seen it. Never guess what a picture shows, and never make the same wrong guess twice: use the hints on the screen. Your earlier screenshots of this chat come along with the new one, so compare them and do not open again what you have already seen.""",
-    step_rules="- Write consecutive steps together when their targets and outcomes are known. Use names for things that are not on the list yet. When the next step depends on a result, end with look or read. Examples:",
+    step_rules="- Write consecutive steps together when their targets and outcomes are known. Use names for things that are not on the list yet. When the next step depends on a result, end with look or read.\n"
+               "- Speed: start with the first action the task needs. Do not open with press escape or look unless a dialog, menu or other window is in the way, the user asks for it, or you need pixels the list cannot give (a picture, photo, map or video). Every reply you add costs seconds.\n"
+               "- When the list names what you need, put every step you are sure of in the same reply, in order, up to done: the lines run one after another without asking you in between. Do not stop after one step to see the screen again when names and keys are enough. Use expect for an outcome you know, to prove the work at the end.\n"
+               "Examples:",
     check_rules="""- When you cannot know what a click will bring, write look after it, not wait or expect with words you made up.
 - End with an expect that proves the task worked, then done. Expect the real outcome, not a side effect, and only text you are sure of: never work out a long number yourself, read it from the next screen.""")
 
@@ -491,6 +495,16 @@ def means_the_mark(task: str) -> bool:
     return bool(_PRESS_IT.match(_TAIL.sub("", _POLITE.sub("", task.strip().rstrip(".!? "))).strip()))
 
 
+def system_prompt(model, screen_reader: bool = False, *, live: bool = False, short: bool = False) -> str:
+    """The system message for a model. It is the same bytes every time (and at the very front of every
+    request), so providers can keep it in their prompt cache: the agent, the cache warmer and the
+    benchmark all build it here. `live` picks the live-vision policy and `short` the small-model policy."""
+    policy = LIVE_SYSTEM if live else SYSTEM
+    if short:
+        policy = brief.SYSTEM + (brief.SIGHT if getattr(model, "vision", True) else "")
+    return policy.replace("{coords}", COORDS[model.scale] + (", y first" if model.swap else "")) + (BLIND if screen_reader else "")
+
+
 def prompt_for(chat: str, task: str, done: str, note: str, screen: str, image: bool | tuple[int, int] = False,
                goal: str = "", over: str = "", context: str = "", guidance: str = "", read: str = "", found: str = "") -> str:
     """What the model gets. The task comes again at the end, after text from the screen that anyone may have written.
@@ -635,9 +649,11 @@ def shows_pictures(scene: Scene) -> bool:
     return max((area(c.rect) for c in scene.controls if c.role == "image"), default=0) > 0.08 * area(scene.window.rect)
 
 
-def describe(scene: Scene, limit: int = 300, image: bool = False, task: str = "") -> str:
+def describe(scene: Scene, limit: int = 300, image: bool = False, task: str = "", others: bool = True) -> str:
     """The screen as text. Buttons and fields first in line for space; plain text fills what is left.
-    With a `task`, what fits its words comes before the rest when there is not enough space."""
+    With a `task`, what fits its words comes before the rest when there is not enough space.
+    `others=False` leaves out the real desktop's other and minimized windows (for a synthetic scene, such
+    as the benchmark's)."""
     if not scene.window:
         return "No window is in front."
     keep = [c for c in scene.controls if c.role in ACTIONABLE or c.focused]
@@ -667,12 +683,13 @@ def describe(scene: Scene, limit: int = 300, image: bool = False, task: str = ""
             places.setdefault(c.name, []).append(c.rect)
             room -= 1
     out = [f'Window in front: "{scene.window.title[:120]}" ({scene.window.exe})']
-    others = [w.title[:50] for w in desktop.windows() if w.hwnd != scene.window.hwnd and w.cls != "Progman"][:8]
     if others:
-        out.append("Other windows: " + ", ".join(f'"{t}"' for t in others))
-    hidden = [w.title[:50] for w in desktop.windows(minimized=True) if desktop.minimized(w.hwnd)][:8]
-    if hidden:
-        out.append("Minimized windows: " + ", ".join(f'"{t}"' for t in hidden))
+        listed = [w.title[:50] for w in desktop.windows() if w.hwnd != scene.window.hwnd and w.cls != "Progman"][:8]
+        if listed:
+            out.append("Other windows: " + ", ".join(f'"{t}"' for t in listed))
+        hidden = [w.title[:50] for w in desktop.windows(minimized=True) if desktop.minimized(w.hwnd)][:8]
+        if hidden:
+            out.append("Minimized windows: " + ", ".join(f'"{t}"' for t in hidden))
     if not scene.readable:
         out.append("(this app did not answer, so its controls are unknown)")
     elif not image and shows_pictures(scene):
@@ -916,8 +933,10 @@ class Agent:
     MOST_LINES = 60                      # so many of the last steps are told again; older ones only cost time
     SAME_LINES = 5                       # the same line so often in a row, and then a look at what it brought
 
-    def __init__(self, model: Model | None, eyes: Eyes, hands: Hands, confirm=None, ask=None, show=print, overlay=None, say=None):
+    def __init__(self, model: Model | None, eyes: Eyes, hands: Hands, confirm=None, ask=None, show=print, overlay=None, say=None,
+                 live: bool = False):
         self.model, self.eyes, self.hands = model, eyes, hands
+        self.live_on, self.live_running, self._live = bool(live), False, None   # background scene observer, see live.py
         self.runner = Runner(eyes, hands, confirm, overlay=overlay)
         self.runner.on_rhythm = self._write
         self.runner.on_message = self._write
@@ -1143,6 +1162,8 @@ class Agent:
             if self._early and self._quick_steps(marked):
                 return self.out
             if self.exact or not self._quick(self.task, marked) or self._goes_on():
+                if self.live_on:
+                    self._start_live()
                 with ThreadPoolExecutor(max_workers=1, thread_name_prefix="ZeroDive history") as self._photos:
                     try:
                         self._loop(marked)
@@ -1168,6 +1189,11 @@ class Agent:
                 self.runner.view = self.runner.watch.thumb = None
                 self.eyes.screen.shown = self.eyes.screen._last = None
             self.hands.disarm()
+            if self._live is not None and self.live_running:
+                self._live.pause()
+                self.live_running = False
+                if self.log:
+                    self._write(live={**self._live.stats(), "enabled": True})
             self._opened = None
             self.out.seconds = time.perf_counter() - self.start
             if not self._early:
@@ -1179,6 +1205,18 @@ class Agent:
             if self.log:
                 self.log.close()
         return self.out
+
+    def _start_live(self) -> None:
+        """Begin the background screen observer for this task. Best effort: a failure leaves the turns on direct reads."""
+        try:
+            if self._live is None:
+                self._live = SceneStream()
+            self._live.start()
+            self._live.resume()
+            self.live_running = True
+        except Exception:  # noqa: BLE001 - watching the screen is only an optimization
+            self._live = None
+            self.live_running = False
 
     # --- what the user points at ----------------------------------------------------------
     pointing = staticmethod(lambda spoken: None)      # the place of the user's mouse while they spoke
@@ -1558,6 +1596,9 @@ class Agent:
         self.out.actions += 1
         stood = self._stood_for(action)
         waited = self.hands.waited
+        scene_live = self._live if self.live_running else None
+        if scene_live is not None:
+            scene_live.invalidate()            # a snapshot begun before this input is not the screen after it
         sent = getattr(self.hands, "sent", 0)
         started = time.perf_counter()
         checkpoint = self._workflow and action.verb in ACTING | {"benchmark", "draw", "write"}
@@ -1601,6 +1642,8 @@ class Agent:
             raise
         finally:
             self.rhythm_delay = None
+            if scene_live is not None:
+                scene_live.invalidate()        # ... nor is one that began while the action was still being carried out
             if self.live and getattr(self.hands, "sent", 0) != sent:
                 at = getattr(self.hands, "last_input_at", 0.0)
                 self.live.acted(at if at >= started else time.perf_counter(), action.raw)
@@ -2112,10 +2155,7 @@ class Agent:
         if not self.model:
             raise ModelError("this task needs a model, and no API key is set")
         self.brief = brief.wanted(self.model, CONFIG.get("ZERODIVE_PROMPT", "auto"))
-        policy = LIVE_SYSTEM if self.live else SYSTEM
-        if self.brief:
-            policy = brief.SYSTEM + (brief.SIGHT if self.model.vision else "")
-        system = policy.replace("{coords}", COORDS[self.model.scale] + (", y first" if self.model.swap else "")) + (BLIND if self.screen_reader else "")
+        system = system_prompt(self.model, self.screen_reader, live=bool(self.live), short=self.brief)
         want_image, failures, note, turns = self._must_see, 0, "", 0
         self._must_see = False
         told, deep = "", False        # a longer text for the next step only; think it over
@@ -2147,6 +2187,7 @@ class Agent:
         self._told_works = False      # it was asked what the button that it waits to press works on
         self._told_moment = False     # it was reminded that the request waits for something
         checked = asked = False       # it was reminded of the goal and has done nothing since; it was told to decide for itself
+        live = self._live if self.live_running else None   # background scene observer, see live.py
         while turns < (self.MAX_TURNS_GOAL if self._pursuing else self.MAX_TURNS):
             turns += 1
             self.hands.check()
@@ -2154,12 +2195,19 @@ class Agent:
                 self._set_task(self._early.words)
                 self._write(so_far=self.task)
             self.runner.answering = wants_answer(self.task) and not performed
+            did_settle = False
             if turns > 1 and (want_image or settle or self._pursuing) and not (self.live and self.model.vision):
                 self.runner.settle()
+                did_settle = True
             settle = False
             if self.live and self.model.vision:
                 self.live.pace(self.hands.sleep)
-            scene = self.runner.look()
+            if live is not None and did_settle:
+                live.invalidate()        # only a read that began after the screen stood still counts
+            snap = live.latest() if live is not None else None
+            scene = self.runner.look(prefetched=snap.scene) if snap is not None else self.runner.look()
+            if live is not None and self.runner.used_prefetched:
+                live.use(self.runner.used_prefetched)
             recovering = bool(self._workflow and self._workflow.resumed)
             if turns == 1 and not recovering and webosu.active(scene):
                 # A spoken draft may say "click" while the final request says
@@ -2607,6 +2655,7 @@ class Agent:
                     if action.verb == "look":
                         want_image = True
                         if image and not acted and not more or not self.model.vision:
+                            want_image = False       # a refused look must not settle or ask for a picture on the retry by itself
                             note, failed = 'look brings nothing new: what you see is the screen right now. If it shows that the task is finished, write done "short answer". If not, act on it, or ask the user', True
                         break
                     if action.verb == "think":
@@ -2703,7 +2752,9 @@ class Agent:
                     if action.verb == "expect":
                         if self.runner.record_check(action, scene, result.status == "ok"):
                             rechecks = 0
-                        if result.status == "ok" and self.runner.is_news(action):
+                        fresh_news = (self.runner.is_news(action, result.scene) if result.scene is not None
+                                      else self.runner.is_news(action))
+                        if result.status == "ok" and fresh_news:
                             proven = True
                             if rechecks:
                                 self.runner.settle_wording()

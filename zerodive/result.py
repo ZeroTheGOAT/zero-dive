@@ -2,6 +2,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from .eyes import Scene
 
 
 @dataclass
@@ -14,6 +18,7 @@ class Result:
     look: bool = False      # the model should see a picture of what is there now
     after: str = ""         # look before the next line: "picture" after a click by sight, "list" when the list of controls is enough
     tell: str = ""          # a longer text for the model, only for its next step
+    scene: "Scene | None" = None   # the screen the runner itself saw when it proved this (fork: reused for the next turn)
     locked: str = ""        # the window that runs as administrator, so that no click or key reaches it
 
     @property

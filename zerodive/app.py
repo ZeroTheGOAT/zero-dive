@@ -18,8 +18,9 @@ from tkinter import font as tkfont
 from PIL import Image, ImageDraw, ImageTk
 from .workflows import Workflows
 
-from . import dictation, ink, models
-from .agent import NEW_CHAT_ASKED, NEW_WORDS, NO_REQUEST, NOT_MEANT, STOPPED, Agent, beside, complete, early_motion, first_steps, opens_first, steering, wants_answer
+from . import codex_bridge, dictation, first_action as benchmark, generalist, ink, models, shortcuts, taskbubble
+from .agent import (NEW_CHAT_ASKED, NEW_WORDS, NO_REQUEST, NOT_MEANT, STOPPED, Agent, Outcome, Turn, beside, complete, early_motion,
+                    first_steps, opens_first, steering, system_prompt, wants_answer)
 from .allow import ALWAYS
 from .eyes import Eyes
 from .hands import Hands, Stopped
@@ -36,7 +37,9 @@ from .pointing import Pointing
 from .voice import chat_wish, means_halt, means_stop, permission, plain, quit_wish, voice_wish
 
 BG, CARD, INK, DIM, HOT, BLUE = "#585858", "#6a6a6a", "#ffffff", "#d2d2d2", "#ffb27a", "#92c7f9"
+CLOSE_HOVER, CLOSE_PLATE = "#ffb4b4", "#6b6b6b"   # the X is a quiet grey icon; soft red on a grey plate when pointed at
 SETTINGS = ROOT / "window.json"          # the speaker button, subtitles, the chosen model, and where the bar was left
+BENCHMARK = ROOT / "logs" / "benchmark.json"   # the last finished first-action benchmark
 NEW_CHAT = {"new chat", "start a new chat", "clear the chat", "clear chat"}
 HOTKEY = "Control+Option+G" if MAC else "Ctrl+Alt+G"
 MOST_LINES = 6           # so high the typing bar grows
@@ -91,6 +94,12 @@ class App:
     asides = 0                                     # counts up when what is being answered on the side is no longer wanted
 
     MIC_MINUTES = (3, 5, 10, 30, 0)     # quiet minutes before the microphone turns itself off; 0 is never
+    IDLE_SHRINK = 60.0                  # seconds without any use before the bar folds into its compact pill
+    FOLD_SECONDS = 0.22                 # duration of a full fold or unfold of the bar (cubic ease-out)
+    SHRINK_UNITS = 132                  # width of the compact pill, in Tk units (the full bar is 300)
+    CLOSE_DX, CLOSE_DY = 19.0, 18.0     # centre of the close button inside the bar's right end (units from its right edge / top)
+    CLOSE_SIZE = 24.0                   # the close button's rounded hover plate and hit window (units)
+    CLOSE_RESERVE = 34                  # rightmost units kept for the close button so the other icons never move
 
     def __init__(self, model: Model | None, problem: str = "", voice: bool = True, listen: bool = True):
         self.model, self.want_voice, self.want_listen = model, voice, listen
@@ -123,6 +132,21 @@ class App:
         self.words = self.hint = ""                # what is being said right now; what a button does
         self.over = False                          # the mouse is on the bar
         self.last_over = 0.0
+        self.generalist_on, self.generalist_agent = generalist.setting(self.settings)   # opt-in bridge, off by default
+        self.general = ""                          # "Hermes is answering" while the generalist bridge works
+        saved_key = self.settings.get("hotkey")
+        self.hotkey_spec = saved_key if isinstance(saved_key, str) and shortcuts.check(saved_key)[0] else shortcuts.DEFAULT_SUMMON
+        # Second press of the summon shortcut while ZeroDive is already in front: stop listening (default) or
+        # minimize to the compact pill. Toggled on the Shortcuts page.
+        self.shortcut_again = shortcuts.again(self.settings.get("shortcut_again"))
+        self.collapsed = False                     # folded by the shortcut's "minimize" choice until summoned again
+        self.hotkey_ok, self.hotkey_problem = True, ""
+        self._hotkey_stop, self._hotkey_thread = None, None
+        self.bench = benchmark.load(BENCHMARK)     # last finished benchmark (shown on the page and the settings row)
+        self.bench_running = False                # a benchmark run is in progress in its own thread
+        self.bench_profile = "model"              # "model": built-in test screens; "desktop": read this PC's front window
+        self._mic_watch = 0.0                     # when the plugged-in microphones were last checked
+        self.task_since = time.perf_counter()      # when the ongoing task began (the bottom bubble's clock)
         self.pondering = False                     # the model is thinking before it writes
         self.permit_lasts = False                  # this may be allowed for the whole task
         self.paused = False                        # the user has the mouse, so ZeroDive waits
@@ -165,12 +189,21 @@ class App:
         u = self.unit = 1.0 if MAC else r.winfo_fpixels("1i") / 96
         px = lambda n: round(n * u)
         self.wide, self.high, self.card_wide, self.card_high = px(300), px(36), px(330), 0
+        self.full_wide, self.small_wide = self.wide, px(self.SHRINK_UNITS)   # the bar's width now, and as a compact pill
+        self.shrink, self.last_used, self._compact_now = 0.0, time.perf_counter(), False
+        self._shrink_anim = None                    # (from, to, started, seconds) while the bar is folding or unfolding
+        self._mic_state = ""                        # "mic" or "bars": what the mic button canvas shows right now
         # The round shapes and their shadow are painted in a window of their own; the parts you use lie on top of it.
         self.margin = px(22)
         self.low = self.high                       # with a single line of text
-        self.back = ink.Canvas(0, 0, self.card_wide + 2 * self.margin, self.high + px(8 + 560 + 22 * MOST_LINES) + 2 * self.margin)
+        # Tall enough for the tallest page (a 660-unit view plus the card's padding and the shadow) and for the
+        # typing bar at its tallest, so the rounded shape behind the card always reaches its bottom edge.
+        self.back = ink.Canvas(0, 0, self.card_wide + 2 * self.margin, self.high + px(22 * MOST_LINES + 8 + 710) + 2 * self.margin)
         r.configure(bg=BG)
         r.attributes("-topmost", True)
+        # The rightmost 34 units stay free for the close button, so the speaker and microphone never shift when it shows.
+        self.close_slot = tk.Frame(r, bg=BG, width=px(self.CLOSE_RESERVE), height=1)
+        self.close_slot.pack(side="right", fill="y")
         self.button_sound = self._icon(r, SOUND, self.toggle_speaker)
         self.button_sound.pack_configure(padx=(0, px(4)))
         self.button_mic = tk.Canvas(r, bg=BG, width=px(26), height=px(26), highlightthickness=0, cursor="hand2")
@@ -199,14 +232,23 @@ class App:
             self.entry.bind(key, lambda _e: self.screen_reader and (self.panel.open(keys=True) or "break"))
 
         self.card = tk.Toplevel(r, bg=BG)          # the last answer, or the whole chat
-        self.closer = tk.Toplevel(r, bg=BG)
+        self.closer = tk.Toplevel(r, bg=BG)        # the close X inside the bar's right end, shown while the mouse is on the bar
         self.card.title("ZeroDive card")           # a Mac finds the windows by these names
         self.closer.title("ZeroDive close")
-        x = tk.Label(self.closer, bg=BG, cursor="hand2", bd=0, padx=0, pady=0)
-        on_label(x, CLOSE, px(9), INK)
+        x = self.close_label = tk.Label(self.closer, bg=BG, cursor="hand2", bd=0, padx=0, pady=0)
+        self.close_plate = self._plate(px(self.CLOSE_SIZE), px(self.CLOSE_SIZE), px(self.CLOSE_SIZE / 2), CLOSE_PLATE)
+        on_label(x, CLOSE, px(11.5), DIM)
         x.pack(fill="both", expand=True)
         x.hint = "Close ZeroDive"
-        self._hints(x, self.quit)
+        x.bind("<Enter>", lambda _e: self._close_hover(True))
+        x.bind("<Leave>", lambda _e: self._close_hover(False))
+        x.bind("<ButtonRelease-1>", lambda _e: self.quit())
+        self.compact_label = tk.Label(r, text="ZeroDive", bg=BG, fg=DIM, font=font(px(12)), anchor="w", bd=0, padx=0, pady=0)
+        self.compact_label.bind("<ButtonRelease-1>", lambda _e: self._expand_now())
+        self.button_expand = tk.Canvas(r, bg=BG, width=px(10), height=px(26), highlightthickness=0, cursor="hand2")
+        self.button_expand.create_line(px(2), px(10.5), px(5), px(13.5), px(8), px(10.5), fill=DIM, width=max(1.5, px(1.3)),
+                                       capstyle="round", joinstyle="round")
+        self.button_expand.bind("<ButtonRelease-1>", lambda _e: self._expand_now())
         for part in (self.card, self.closer):
             part.withdraw()
             part.protocol("WM_DELETE_WINDOW", self.quit)
@@ -273,30 +315,59 @@ class App:
         r.update()
         self._stack()
         self._show_status()
+        self.tasks = taskbubble.TaskBubble(self)   # the glass bubble at the bottom that shows the ongoing task
         self._animate()
 
     def _stack(self) -> None:
         """The painted shapes below, the parts you use on top of them."""
         desktop.stack([self.back.hwnd, *self.parts])
 
+    def _close_at(self) -> tuple[int, int]:
+        """Centre of the close button: inside the bar's right end, on the same vertical centre as the other icons."""
+        px = lambda n: round(n * self.unit)
+        return self.x + self.wide - px(self.CLOSE_DX), self.y + px(self.CLOSE_DY)
+
+    def _close_look(self, hot: bool) -> None:
+        """A quiet grey X while the bar is hovered; a soft red X on a rounded #6b6b6b plate when the pointer is on it."""
+        x, px = self.close_label, lambda n: round(n * self.unit)
+        if MAC:
+            on_label(x, CLOSE, px(11.5), CLOSE_HOVER if hot else DIM)
+            return
+        x.configure(image=self.close_plate if hot else "", compound="center")
+        on_label(x, CLOSE, px(11.5), CLOSE_HOVER if hot else DIM)
+
+    def _close_hover(self, inside: bool) -> None:
+        self._close_look(inside)
+        self.hint = self.close_label.hint if inside else ""
+        self._show_status()
+
+    def _expand_now(self) -> None:
+        """A click on a compact pill's label or chevron opens the bar and puts the typing field there."""
+        self.collapsed = False
+        self._type_here()
+        self._show_status()
+
     def _hover(self) -> None:
-        """The close and stop buttons are there only while the mouse is on the bar."""
+        """The close, stop and fold controls are there only while the mouse is on the bar; the compact pill opens under it."""
         x, y = desktop.cursor()
         near = round(12 * self.unit) if self.over else 0
         over = self.x - near <= x < self.x + self.wide + near and self.y - near <= y < self.y + self.high + near
         if over:
-            self.last_over = time.perf_counter()
+            self.last_over = self.last_used = time.perf_counter()
+            self.collapsed = False                     # the pointer opens a pill the shortcut folded
         elif self.busy and time.perf_counter() - self.last_over < 0.5:
             return                                 # the pointer may only be away for a click of our own
         if over != self.over:
             self.over = over
             self._place()
             if over:
+                self._close_look(False)
                 self.closer.deiconify()
                 self._stack()
                 self.button_stop.pack(side="right", fill="y", after=self.button_mic)
             else:
                 self.closer.withdraw()
+                self._close_look(False)
                 self.button_stop.pack_forget()
                 self.hint = ""
             self.root.update_idletasks()           # the words in the bar have less room, or more
@@ -320,13 +391,15 @@ class App:
 
     # --- where the bar is -------------------------------------------------------------------
     def _go_home(self, place: tuple[int, int] | None = None) -> None:
-        """The top centre of the screen, or where the user dragged it."""
+        """The top centre of the screen, or where the user dragged it. The home is always the full-width bar's place."""
         l, t, r, _ = desktop.monitor_rect(*desktop.cursor())
-        place = place or ((l + r - self.wide) // 2, t + round(14 * self.unit))
-        l, t, r, b = desktop.monitor_rect(place[0] + self.wide // 2, place[1] + self.high // 2)
-        edge = round(8 * self.unit)
-        self.x, self.y = min(max(place[0], l + edge), r - self.wide - edge), min(max(place[1], t + edge), b - self.high - edge)
-        self.home, self.away = (self.x, self.y), False
+        edge, top_edge = round(8 * self.unit), round(24 * self.unit)      # screen edge margin and room above for the bar's shadow
+        full = getattr(self, "full_wide", self.wide)
+        place = place or ((l + r - full) // 2, t + top_edge)
+        l, t, r, b = desktop.monitor_rect(place[0] + full // 2, place[1] + self.high // 2)
+        hx, hy = min(max(place[0], l + edge), r - full - edge), min(max(place[1], t + top_edge), b - self.high - edge)
+        self.home, self.away = (hx, hy), False
+        self.x, self.y = hx + (full - self.wide) // 2, hy
         self._fit()
 
     def _grab(self, event) -> str:
@@ -343,7 +416,7 @@ class App:
 
     def _dropped(self, _event) -> str:
         if self.dragged:
-            self._go_home((self.x, self.y))
+            self._go_home((self.x + (self.wide - self.full_wide) // 2, self.y))     # the full-width bar's corner
             self._save(place=list(self.home))
         elif not self.busy or self.waiting:
             self._type_here()
@@ -378,8 +451,9 @@ class App:
         px = lambda n: round(n * u)
         x, y, w, h = self.x, self.y, self.wide, self.high
         self.root.geometry(f"{w - 2 * px(7)}x{h - 2 * px(4)}+{x + px(7)}+{y + px(4)}")
-        hole = (x + w - px(6), y + px(3))                     # the middle of the round close button
-        self.closer.geometry(f"{px(11)}x{px(11)}+{hole[0] - px(5.5)}+{hole[1] - px(5.5)}")
+        cx, cy = self._close_at()                             # the close button sits inside the bar's right end
+        side = px(self.CLOSE_SIZE)
+        self.closer.geometry(f"{side}x{side}+{cx - side // 2}+{cy - side // 2}")
         left, top = x + (w - self.card_wide) // 2, y + h + px(8)
         screen = desktop.monitor_rect(x + w // 2, y + h // 2)
         if self.card_high and top + self.card_high > screen[3] and y - px(8) - self.card_high >= screen[1]:
@@ -398,9 +472,91 @@ class App:
         for (l, t, r, b), radius in shapes:
             c.fill((l - 1, t - 1, r + 1, b + 1), 0x3E3E3E, 255, radius + 1)
             c.fill((l, t, r, b), 0x585858, 255, radius)
-        for grow, colour in () if not self.over else ((px(9.5) + 1, 0x3A3A3A), (px(9.5), 0x585858)):
-            c.fill((hole[0] - grow, hole[1] - grow, hole[0] + grow, hole[1] + grow), colour, 255, grow)
         c.show()
+
+    # --- the bar shrinks after a quiet minute, and opens again under the mouse --------------------------------
+    def _compact_layout(self, compact: bool) -> None:
+        """The compact pill shows the name or Listening, the mic wave and a fold chevron; the full bar shows the
+        typing field, its buttons and the close slot."""
+        if getattr(self, "_compact_now", False) == compact:
+            return
+        self._compact_now = compact
+        px = lambda n: round(n * self.unit)
+        if compact:
+            self.entry_box.pack_forget()
+            self.button_sound.pack_forget()
+            self.close_slot.pack_forget()
+            self.button_stop.pack_forget()
+            self.button_mic.pack_forget()
+            self.button_expand.pack(side="right", padx=(0, px(8)))
+            self.button_mic.pack(side="right", padx=(px(1), px(2)))
+            self.compact_label.pack(side="left", fill="y", expand=True, padx=(px(13), 0))
+        else:
+            self.compact_label.pack_forget()
+            self.button_expand.pack_forget()
+            self.button_mic.pack_forget()
+            self.button_sound.pack_forget()
+            self.close_slot.pack(side="right", fill="y")
+            self.button_sound.pack(side="right", padx=(0, px(4)))
+            self.button_mic.pack(side="right", padx=(px(2), px(2)))
+            self.entry_box.pack(side="left", fill="both", expand=True, padx=(px(11), 0))
+            if self.over:
+                self.button_stop.pack(side="right", fill="y", after=self.button_mic)
+
+    def _shrink_wanted(self, now: float) -> float:
+        """0.0 for the full bar, 1.0 for the compact pill: it folds after a quiet minute, or at once when the
+        shortcut's minimize choice was used (until the pointer or the shortcut opens it again)."""
+        over = getattr(self, "over", False)
+        if getattr(self, "collapsed", False) and not over:
+            return 1.0
+        active = (over or getattr(self, "busy", False) or getattr(self, "waiting", "")
+                  or getattr(getattr(self, "panel", None), "shown", False) or getattr(self, "typing", 0.0)
+                  or getattr(self, "draft", False) or bool(getattr(self, "card_high", 0))
+                  or bool(getattr(self, "hint", "")))
+        if active:
+            self.last_used = now
+            return 0.0
+        return 1.0 if now - self.last_used >= self.IDLE_SHRINK else 0.0
+
+    def _shrink_tick(self, now: float | None = None) -> None:
+        """Move the bar smoothly towards full or compact: time-based cubic ease-out, so the fold looks the same
+        at any frame rate and reverses cleanly when the pointer arrives mid-fold."""
+        now = time.perf_counter() if now is None else now
+        target = self._shrink_wanted(now)
+        anim = getattr(self, "_shrink_anim", None)
+        if anim is None or anim[1] != target:
+            shrink = getattr(self, "shrink", 0.0)
+            if shrink == target:
+                self._shrink_anim = None
+                return
+            # a full fold takes FOLD_SECONDS; a smaller correction or a mid-fold reversal takes proportionally less
+            duration = max(0.08, self.FOLD_SECONDS * abs(target - shrink))
+            anim = self._shrink_anim = (shrink, target, now, duration)
+        start, goal, t0, duration = anim
+        k = min(1.0, max(0.0, (now - t0) / duration)) if duration > 0 else 1.0
+        if k >= 1.0:
+            self.shrink, self._shrink_anim = goal, None
+        else:
+            self.shrink = start + (goal - start) * (1.0 - (1.0 - k) ** 3)     # cubic ease-out
+        self._apply_shrink()
+
+    def _apply_shrink(self) -> None:
+        """Resize the bar around its centre for the current shrink progress, and switch its contents at the end."""
+        p = max(0.0, min(1.0, getattr(self, "shrink", 0.0)))
+        full, small = self.full_wide, self.small_wide
+        wide = round(full + (small - full) * p)
+        compact = p >= 1.0
+        if wide != self.wide:
+            if self.away or getattr(self, "dragged", False):
+                centre = self.x + self.wide / 2
+                self.x = round(centre - wide / 2)
+            else:
+                self.x = self.home[0] + (full - wide) // 2
+            self.wide = wide
+            self._compact_layout(compact)
+            self._place()
+        else:
+            self._compact_layout(compact)
 
     def _save(self, **changes) -> None:
         self.settings.update(changes)
@@ -436,6 +592,86 @@ class App:
     def move_home(self) -> None:
         self._go_home()
         self._save(place=None)
+
+    # --- benchmark (the fixed first-action protocol, no desktop input) ---------------------------
+    def start_benchmark(self, rounds: int = benchmark.ROUNDS, profile: str = "model") -> None:
+        """Run the fixed first-action benchmark in the background with the current model.
+
+        It sends real requests to the current provider, but no mouse or keyboard input and opens nothing
+        on the desk; a task that is running now must finish first. Results show on the Benchmark page.
+        `profile` is "model" (built-in test screens) or "desktop" (also read this PC's front window, no input)."""
+        if self.bench_running:
+            return
+        if self.busy:
+            self._add("step", "Finish or stop the current task before running the benchmark.")
+            return
+        model = self.agent.model if self.agent and self.agent.model else self.model
+        if not model:
+            self._add("bad", "Choose a model before running the benchmark.")
+            return
+        spec, effort = model.spec, model.effort or ""
+        known = {"title": model.title, "levels": model.levels, "vision": model.vision, "most": model.most}
+        blind = bool(self.screen_reader)
+        rounds = max(1, int(rounds))
+        profile = profile if profile in benchmark.PROFILES else "model"
+        self.bench_running = True
+        self.bench = {"protocol": benchmark.PROTOCOL, "profile": profile, "model": spec, "title": model.title, "effort": effort,
+                      "rounds_requested": rounds, "warmup": None, "rounds": [], "summary": None, "error": "",
+                      "when": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": 0.0, "done": 0,
+                      "total": 1 + rounds * len(benchmark.CASES)}
+
+        def on_event(ev: dict):
+            def apply():
+                if ev.get("event") == "done":
+                    state = dict(ev.get("state") or {})
+                    state.pop("done", None)
+                    state.pop("total", None)
+                    self.bench, self.bench_running = state, False
+                    benchmark.save(BENCHMARK, state)
+                    s = state.get("summary") or {}
+                    if s.get("median_ms") is not None:
+                        self._announce(f"Benchmark finished. Median first action {s['median_ms'] / 1000:.2f} seconds.")
+                    elif state.get("error"):
+                        self._announce("Benchmark stopped: " + str(state["error"])[:120])
+                elif self.bench_running and isinstance(self.bench, dict):
+                    b, kind = self.bench, ev.get("event")
+                    if "done" in ev:
+                        b["done"] = ev["done"]
+                    if kind == "warmup":
+                        b["warmup"] = ev.get("result")
+                    elif kind == "case":
+                        r = int(ev.get("round") or 1)
+                        while len(b["rounds"]) < r:
+                            b["rounds"].append({"round": len(b["rounds"]) + 1, "cases": [], "median_ms": None, "live": True})
+                        b["rounds"][r - 1]["cases"].append(ev.get("result"))
+                    elif kind == "round":
+                        r = int(ev.get("round") or 1)
+                        if 1 <= r <= len(b["rounds"]) and isinstance(ev.get("summary"), dict):
+                            b["rounds"][r - 1].update({"median_ms": ev["summary"].get("median_ms"),
+                                                       "cases": ev["summary"].get("cases") or b["rounds"][r - 1]["cases"], "live": False})
+                if self.panel.shown and self.panel.page == "bench":
+                    self.panel.bench_page()
+                elif self.panel.shown and self.panel.page == "main":
+                    self.panel.main()              # the Benchmark row shows live progress and the new result
+            self.ui.put(apply)
+
+        def work():
+            m = None
+            try:
+                m = Model(spec, effort, known)
+                benchmark.run(m, rounds=rounds, progress=on_event, blind=blind, should_stop=lambda: self.closing, profile=profile)
+            except Exception as e:  # noqa: BLE001 - show the failure on the page instead of staying "running"
+                state = {"protocol": benchmark.PROTOCOL, "profile": profile, "model": spec, "title": known["title"], "effort": effort,
+                         "rounds_requested": rounds, "warmup": None, "rounds": [], "summary": None,
+                         "error": f"{type(e).__name__}: {str(e)[:200]}", "when": time.strftime("%Y-%m-%d %H:%M:%S"), "seconds": 0.0}
+                on_event({"event": "done", "state": state})
+            finally:
+                if m is not None:
+                    try:
+                        m.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        threading.Thread(target=work, daemon=True).start()
 
     # --- for people who do not see the bar ----------------------------------------------------
     def _announce(self, text: str, whole: bool = True) -> None:
@@ -614,6 +850,7 @@ class App:
                     CHOICE.update(brain)
                     self._save(brain=brain)
                     self.jobs.put(keep)            # the agent changes over between two tasks
+                    self._prime_prompt(keep)       # start filling the new model's prompt cache right away
                 done(words, bad)
             self.ui.put(show)
         threading.Thread(target=work, daemon=True).start()
@@ -854,7 +1091,31 @@ class App:
             self.hint = self.button_sound.hint
             self._show_status()
 
+    def toggle_generalist(self) -> None:
+        """Turn the opt-in generalist bridge on or off. Off by default: ZeroDive only controls this PC."""
+        self.generalist_on = not self.generalist_on
+        self._save(generalist=self.generalist_on, generalist_agent=self.generalist_agent)
+        title = generalist.TITLES[self.generalist_agent]
+        if not self.generalist_on:
+            self._announce("The generalist bridge is off.")
+        elif generalist.available(self.generalist_agent):
+            self._announce(f"The generalist bridge is on. Writing, research and code go to {title}.")
+        else:
+            self._announce(f"The generalist bridge is on, but {title} was not found on this {PC}.")
+        self._show_status()
+
+    def set_generalist_agent(self, name: str) -> None:
+        if name not in generalist.AGENTS:
+            return
+        self.generalist_agent = name
+        self._save(generalist=self.generalist_on, generalist_agent=name)
+        self._announce(f"Generalist agent: {generalist.TITLES[name]}.")
+
     def _type_here(self, _event=None) -> None:
+        self.collapsed = False                       # typing in the bar counts as opening it, even after a shortcut fold
+        if getattr(self, "shrink", 0.0) > 0.0:       # waking a compact pill: open it now so the typing field is there
+            self.shrink, self._shrink_anim = 0.0, None
+            self._apply_shrink()
         self.root.focus_force()
         if MAC or self.typing:
             desktop.take_keyboard(self.hwnd)
@@ -864,6 +1125,10 @@ class App:
         """The line in the empty typing bar, and the icons."""
         on = bool(self.ear and self.ear.on)
         self.button_mic.hint = "Stop listening" if on else "Talk to ZeroDive"
+        if hasattr(self, "compact_label"):
+            # The compact pill says plainly whether ZeroDive is still listening: blue "Listening" (with the moving
+            # blue wave in the mic) while the microphone is on, the quiet grey name and mic icon when it is off.
+            self.compact_label.configure(text="Listening" if on else "ZeroDive", fg=BLUE if on else DIM)
         on_label(self.button_sound, SOUND if self.speaker else SOUND_OFF, round(16 * self.unit), DIM if self.speaker else HOT)
         self.button_sound.hint = "Turn my voice off" if self.speaker else "Turn my voice on"
         words, colour = self.words, INK
@@ -886,6 +1151,14 @@ class App:
             words, colour = "Waiting for your input to finish", HOT
         elif self.busy and self.timer:
             words, colour = self.timer, BLUE
+        elif self.busy and getattr(self, "general", ""):
+            room = max(20, round(self.entry_box.winfo_width() / self.unit / 7.4))
+            label = f"{self.general}\u2026 Esc to stop"
+            if len(label) > room:                      # the hint is the first thing to go; then trim from the left
+                label = self.general if self.general.endswith("\u2026") else self.general + "\u2026"
+            if len(label) > room:
+                label = "\u2026" + label[-room:]
+            words, colour = label, BLUE
         elif self.busy:
             words, colour = 'Thinking\u2026 Esc to stop' if self.pondering else 'Working\u2026 Esc to stop', BLUE
         elif self.want_voice and not self.ear:
@@ -899,10 +1172,18 @@ class App:
             self.status.place(x=2, y=0, relheight=1, relwidth=1)
 
     def _animate(self) -> None:
-        """While ZeroDive listens, the microphone becomes a wave that moves with your voice."""
+        """The window's frame tick: microphone wave, hover, the bar fold and the task card's animations.
+
+        When something is moving it asks for an 8 ms timer: Tk rounds timer waits up to the Windows tick (~15.6 ms),
+        so 8 ms after a short frame still lands on the very next tick (~60 fps). Asking for 16 ms instead slips a
+        whole tick after the frame's paint and halves the frame rate; asking for 1 ms spins the loop far faster than
+        a screen can show. While everything is still it idles at a slower 45 ms tick."""
         if self.closing:
             return
         self._hover()
+        self._shrink_tick()
+        if getattr(self, "tasks", None):
+            self.tasks.tick()                    # the completed-task card folds, holds, then fades away
         if self.notice and time.perf_counter() > self.notice_until and not (self.busy and self.halted):
             self.notice = ""
             self._show_status()
@@ -911,22 +1192,30 @@ class App:
             self.pondering = pondering
             self._show_status()
         c, u, now = self.button_mic, self.unit, time.perf_counter()
-        c.delete("all")
-        if self.ear and self.ear.on:
+        listening = bool(self.ear and self.ear.on)
+        if listening:
+            c.delete("all")
             loud = min(1.0, (self.ear.level * 14) ** 0.6)
-            for i in range(5):
-                h = max(0.14, min(1, 0.14 + loud * (0.5 + 0.4 * math.sin(now * 13 + i * 1.7)))) * 10 * u
+            for i in range(5):                     # five blue bars, never shorter than 3 units: visible even in silence
+                h = max(0.15, min(1.0, 0.15 + loud * (0.45 + 0.4 * math.sin(now * 13 + i * 1.7)))) * 10 * u
                 x = (4 + i * 4.5) * u
                 c.create_line(x, 13 * u - h, x, 13 * u + h, width=round(2.4 * u), capstyle="round", fill=BLUE)
-        else:
+            self._mic_state = "bars"
+        elif getattr(self, "_mic_state", "") != "mic":
+            c.delete("all")
             on_canvas(c, 13 * u, 13 * u, MIC, round(17 * u), DIM)
+            self._mic_state = "mic"
         if self.waiting == "confirm":
             left = max(0, math.ceil(self.permit_until - now))
             self.permit.itemconfigure("hint", text=(self.permit_heard or "Or say yes, no, or what to do instead") + f"  \u00b7  {left} s")
-        self.root.after(45, self._animate)
+        moving = bool(listening or getattr(self, "_shrink_anim", None) is not None or getattr(self, "_compact_now", False)
+                      or getattr(getattr(self, "tasks", None), "state", "") in ("done", "closing"))
+        self.root.after(8 if moving else 45, self._animate)
 
     def _partial(self, text: str) -> None:
         self.words = text if self.subtitles else ""
+        if text:
+            self.last_used = time.perf_counter()       # words being heard are use; stale words do not block the fold
         self._show_status()
 
     def _transcript(self, text: str) -> None:
@@ -969,15 +1258,40 @@ class App:
         if MAC and self.busy and time.perf_counter() - self.gave_back > 0.5:
             self.gave_back = time.perf_counter()   # a click on our own buttons takes the keyboard there
             self._give_back()
+        if self.ear and self.ear.on and time.perf_counter() - self._mic_watch > 1.0:
+            self._mic_watch = time.perf_counter()
+            if getattr(self.ear, "unmuted", False):   # Windows had this microphone muted when it was opened
+                self.ear.unmuted = False
+                self._add("step", f"{self.ear.device} was muted in Windows; ZeroDive turned it back on.")
+                self._show_status()
+            try:
+                changed = self.ear.watch()            # a headset plugged in or removed is picked up without toggling
+            except Exception as e:  # noqa: BLE001 - the microphone stays off until the user turns it on again
+                changed = ""
+                self._add("bad", f"The microphone changed and did not open: {e}")
+                self._show_status()
+            if changed:
+                self.ear.last_voice = time.perf_counter()
+            if getattr(self.ear, "unmuted", False):   # it was muted while listening; watch() turned it back on
+                self.ear.unmuted = False
+                self._add("step", f"{self.ear.device} was muted in Windows; ZeroDive turned it back on.")
+                self._show_status()
         if self._mic_is_idle():
             self.ear.close()
             self._add("step", f"The microphone turned itself off after {self.mic_minutes} quiet minutes.")
             self._show_status()
+        self._update_tasks()
         self.root.after(30, self._poll)
 
     def _mic_is_idle(self) -> bool:
         ear = self.ear
         return bool(ear and ear.on and (not self.busy or self.typing_along) and self.mic_minutes) and time.perf_counter() - ear.last_voice > 60 * self.mic_minutes
+
+    def _update_tasks(self) -> None:
+        """Refresh the glass bubble at the bottom: the ongoing task, its status and subtasks (hidden when idle)."""
+        tasks = getattr(self, "tasks", None)
+        if tasks is not None:
+            tasks.update(taskbubble.snapshot(self, time.perf_counter()))
 
     def _watch_front(self) -> None:
         """Remember which window the user was in, by handle only. Nothing is read from it."""
@@ -1442,6 +1756,9 @@ class App:
             self.ear.close() if self.ear.on else self.ear.open()
         except Exception as e:  # noqa: BLE001 - no microphone, or the privacy settings block it
             self._add("bad", f"The microphone did not open: {e}")
+        if self.ear.on and getattr(self.ear, "unmuted", False):
+            self.ear.unmuted = False
+            self._add("step", f"{self.ear.device} was muted in Windows; ZeroDive turned it back on.")
         self.words = ""
         self._announce("Listening." if self.ear.on else "The microphone is off.")
         self._show_status()
@@ -1551,13 +1868,16 @@ class App:
         return self.x - edge <= x < self.x + self.wide + edge and self.y - edge <= y < self.y + self.high + edge
 
     def _covered(self) -> list[tuple[int, int, int, int]]:
-        """The bar and its card, with their shadows, for ZeroDive's own pictures of the screen to leave out."""
+        """The bar, its card and the task bubble, with their shadows, for ZeroDive's own pictures of the screen to leave out."""
         edge = round(16 * self.unit)
         parts = [(self.x, self.y, self.x + self.wide, self.y + self.high)]
         if self.card_high:
             left = self.x + (self.wide - self.card_wide) // 2
             parts.append((left, self.card_top, left + self.card_wide, self.card_top + self.card_high))
-        return [(l - edge, t - edge, r + edge, b + edge) for l, t, r, b in parts]
+        bubble = getattr(getattr(self, "tasks", None), "rect", None)
+        if bubble:
+            parts.append(bubble)
+        return [(int(round(l - edge)), int(round(t - edge)), int(round(r + edge)), int(round(b + edge))) for l, t, r, b in parts]
 
     @contextlib.contextmanager
     def _aside(self, *points):
@@ -1587,7 +1907,8 @@ class App:
         eyes = Eyes()
         eyes.screen.covered = self._covered
         self.agent = Agent(self.model, eyes, Hands(), confirm=self._confirm, ask=self._ask, overlay=overlay,
-                           show=lambda s: self.ui.put(lambda: self._add("step", s, None)), say=self._tell)
+                           show=lambda s: self.ui.put(lambda: self._add("step", s, None)), say=self._tell,
+                           live=models.CONFIG.get("ZERODIVE_LIVE", "1") != "0")     # background screen observer (scene_stream.py)
         self.agent.workflows = Workflows(Path.home() / ".zerodive-workflows.sqlite3")
         self.agent.hands.aside, self.agent.hands.on_bar = self._aside, self._on_bar
         self.pointing = Pointing(lambda: self.agent.hands.sent, lambda: getattr(self.ear, "last_voice", 0.0))
@@ -1600,12 +1921,18 @@ class App:
         self.agent.newer = lambda: self.closing or bool(self.interrupted) or any(self._is_request(job) for job in list(self.jobs.queue))
         self.agent.halted = lambda: self.halted
         self.overlay, self.eyes = overlay, eyes
+        if self.model and self.model.provider == "codexbridge":
+            try:
+                codex_bridge.start()        # a saved Codex bridge model must keep working after a restart
+            except Exception:  # noqa: BLE001 - the bridge page can still start it by hand
+                pass
         if models.CONFIG.get("ZERODIVE_IDLE_FPS") == "1" and not self.closing:
             eyes.screen.foreground_stream = self.foreground_stream = ForegroundStream(
                 eyes.screen, lambda: not self.closing and self.model and self.model.vision
                 and models.CONFIG.get("ZERODIVE_VISION") != "never")
         if self.model:
             self.model.warm()
+            threading.Thread(target=self._prime_prompt, args=(self.model,), daemon=True).start()
         self.ready.set()
         self.ui.put(self._show_status)
         while True:
@@ -1677,39 +2004,68 @@ class App:
         self.doing = f"{during} ... {task}"[-6000:] if during and not Instructions.read(task).replace else task
         def begin():
             self.busy, self.timer = True, ""
+            self.task_since = time.perf_counter()
             if self.draft:                         # the user is still writing the next request: they keep the keyboard
                 self.typing = self.last_key = time.perf_counter()
             self._reachable()
             self._show_status()
         self.ui.put(begin)
         self._go_behind()
+        enabled = getattr(self, "generalist_on", False)
+        agent = getattr(self, "generalist_agent", generalist.DEFAULT_AGENT)
+        route = generalist.plan(task, enabled, agent)
         try:
-            exact = (lambda: self._exact(sentence)) if sentence else None
-            if exact:
-                exact.known = sentence.known       # the same words, without waiting for them or taking them
-            out = self.agent.run(task, during, exact, spoken)
-        except Exception as e:  # noqa: BLE001 - keep the window alive, and say what went wrong
-            from .agent import Outcome
+            if route and route.kind == "off":
+                # The user named a generalist while the bridge is off: say so, never call it silently.
+                title = generalist.TITLES[route.agent]
+                out = Outcome("failed", f"The generalist bridge is off. Turn it on in ZeroDive\u2019s settings (Generalist bridge) to send requests to {title}.")
+            elif route and route.kind == "delegate":
+                out = self._delegate(route, task, during, sentence, spoken)
+            else:
+                exact = (lambda: self._exact(sentence)) if sentence else None
+                if exact:
+                    exact.known = sentence.known       # the same words, without waiting for them or taking them
+                try:
+                    out = self.agent.run(task, during, exact, spoken)
+                except Exception as e:  # noqa: BLE001 - keep the window alive, and say what went wrong
+                    self.agent.hands.disarm()
+                    out = Outcome("failed", f"Something broke inside ZeroDive: {type(e).__name__}: {e}")
+        except Exception as e:  # noqa: BLE001 - the worker thread must never die
             self.agent.hands.disarm()
             out = Outcome("failed", f"Something broke inside ZeroDive: {type(e).__name__}: {e}")
         self.results.append(out)
         marks = [m.rect for m in self.agent.runner.marks if m.rect]
+        # A generalist answer is text from a bigger agent: show it like an answer, and read a shortened version aloud.
+        delegated = out.status == "done" and getattr(out, "delegated", False)
+        self._finish(out, task, during, sentence, marks,
+                     speech=generalist.speakable(out.answer) if delegated else None,
+                     show_result=bool(self.subtitles) if delegated else None)
 
+    def _finish(self, out, task: str, during: str, sentence, marks: list, speech: str | None = None, show_result: bool | None = None) -> None:
+        """Put a finished task (computer use or generalist) on the bar, and say what became of it."""
         def end():
             self.busy, self.timer = False, ""
+            self.general = ""
+            self._partial("")
             self._reachable()
             replaced = out.answer in (NEW_WORDS, NEW_CHAT_ASKED, NO_REQUEST, NOT_MEANT)
             good = out.status == "done"
+            if getattr(self, "tasks", None):
+                # finish() lets the bottom bubble turn green and say "Task completed" only for a real success.
+                self.tasks.finished("cancelled" if replaced else out.status)
             words = out.answer or ("Done." if good else out.status)
             if not good:
                 words = {"stopped": "Stopped: ", "denied": "Not done: ", "failed": "I could not do it: "}[out.status] + words
             if not replaced:
                 # A command that worked needs no words. One that did not must say so, unless the user stopped it on purpose.
                 talk = self.subtitles and out.calls and not out.actions       # nothing was done, so these words are the whole answer
-                show = None if good and out.texts else talk or self._subtitled(self.doing if sentence else task, during) if good else out.status != "stopped" or "clicked" in out.answer
+                if show_result is not None:
+                    show = show_result
+                else:
+                    show = None if good and out.texts else talk or self._subtitled(self.doing if sentence else task, during) if good else out.status != "stopped" or "clicked" in out.answer
                 self._add("zerodive" if good else "bad", words, show, aloud=False)
                 if out.status != "stopped":
-                    self._speak(words)
+                    self._speak(speech if speech is not None else words)
                 else:
                     self._announce("Stopped.")
             self._make_room(marks or [])
@@ -1718,6 +2074,60 @@ class App:
             if leaving and good and not replaced:      # after a failure the user has something to read first
                 self.quit()
         self.ui.put(end)
+
+    def _stopped_reason(self) -> str:
+        hands = self.agent.hands
+        return (hands._reason or "stopped by the user") if hands.stopped else ""
+
+    def _delegate(self, route, task: str, during: str = "", sentence=None, spoken: bool = False) -> Outcome:
+        """Run a generalist request through Hermes or Codex on the worker thread, with the bar live.
+        Voice drafts wait for their exact words first, and the exact words have the final say on routing."""
+        title = generalist.TITLES[route.agent]
+        text = route.task
+        if sentence is not None:
+            exact = self._exact(sentence)             # waits for the final transcription; shows the "you" line
+            if not exact:
+                return Outcome("stopped", NO_REQUEST)
+            again = generalist.plan(exact, True, route.agent)
+            if not (again and again.kind == "delegate"):
+                # The draft looked like a generalist request, but the exact words are a desktop action: ZeroDive does it.
+                return self.agent.run(exact, during, None, spoken)
+            route, text = again, again.task
+        self.doing = text
+
+        def progress(label: str):
+            def show():
+                self.general = label
+                self._show_status()
+            self.ui.put(show)
+
+        def on_status(status: str):
+            status = str(status or "").strip()
+            if status:
+                progress(status.rstrip("\u2026. "))
+
+        def on_text(partial: str):
+            self.ui.put(lambda: self._partial(partial))
+
+        progress(f"{title} is answering")
+        hands = self.agent.hands
+        hands.arm()
+        try:
+            reply = generalist.run(route.agent, route.task, on_text=on_text, on_status=on_status, should_stop=self._stopped_reason)
+        finally:
+            hands.disarm()
+        if reply.status == "done" and reply.text.strip():
+            outcome = Outcome("done", reply.text.strip(), seconds=reply.seconds, history=[f"answered by {title}"])
+            outcome.delegated = True
+            try:
+                self.agent.chat.append(Turn(route.task, "done", outcome.answer, [f"answered by {title}"]))
+                self.agent.chat = self.agent.chat[-400:]
+            except Exception:  # noqa: BLE001 - the answer matters more than the memory
+                pass
+            return outcome
+        if reply.status == "stopped":
+            return Outcome("stopped", reply.error or "stopped by the user", seconds=reply.seconds)
+        return Outcome("failed", reply.error or f"{title} could not answer that.", seconds=reply.seconds)
 
     def _make_room(self, marks: list) -> None:
         """Never sit on top of the thing we are pointing at."""
@@ -1748,16 +2158,28 @@ class App:
         with (ROOT / "logs" / "speech.jsonl").open("a", encoding="utf-8") as f:
             f.write(json.dumps({"time": time.strftime("%Y-%m-%d %H:%M:%S"), **entry}, ensure_ascii=False) + "\n")
 
+    def _prime_prompt(self, model=None) -> None:
+        """Warm the model connection and the provider's prompt cache for the system prompt, in the background.
+        Best effort: a failure only means the next request is not cached."""
+        m = model or (self.agent.model if self.agent and self.agent.model else self.model)
+        if m is None:
+            return
+        try:
+            threading.Thread(target=m.prime, args=(system_prompt(m, self.screen_reader),), daemon=True).start()
+        except Exception:  # noqa: BLE001 - never at the cost of the window
+            pass
+
     pointing = None                                # where the user's mouse is while they speak
 
     def _warm(self) -> None:
-        """The user starts to speak: open the connection to the model now, so that it is ready when they finish."""
+        """The user starts to speak: open the connection to the model and keep its system-prompt cache warm,
+        so that the request starts with a cached prefix when the sentence is finished."""
         self._speech_turn = self.stops
         if self.pointing:
             self.pointing.start()
         model = self.model if not self.agent else self.agent.model
         if model and not self.busy:
-            threading.Thread(target=model.warm, daemon=True).start()
+            self._prime_prompt(model)
 
     def _app_names(self) -> list[str]:
         """Names the user is likely to say, for the speech services: names of apps only, never titles of documents or pages."""
@@ -1822,18 +2244,157 @@ class App:
             self.toggle_mic()
         self._show_status()
 
+    def _summoned_already(self) -> bool:
+        """Is ZeroDive already in front, so the summon shortcut counts as pressed again?"""
+        if self.closing or getattr(self, "collapsed", False):
+            return False
+        parts = getattr(self, "parts", None)
+        if parts:
+            try:
+                return desktop.foreground() in (parts[0], parts[1])
+            except Exception:  # noqa: BLE001 - without a foreground check fall back to the keyboard state
+                pass
+        return bool(getattr(self, "typing", 0.0))
+
+    def _minimize(self) -> None:
+        """The shortcut's 'minimize' choice on its second press: fold the bar into its compact pill right away.
+        The microphone keeps its state (the pill shows Listening while it is on) and the keyboard goes back to the
+        window the user was in. The next press of the shortcut opens the bar again."""
+        if self.closing:
+            return
+        self.collapsed = True
+        self.last_used = time.perf_counter()
+        if self.typing:
+            self._return_keyboard()
+        if self.panel.shown:
+            self.panel.close()
+        self.hint = ""
+        self._show_status()
+
+    def _summon(self) -> None:
+        """The summon shortcut: bring ZeroDive up, start listening, and put the keyboard in the bar.
+        Pressed again while ZeroDive is already in front: stop listening (default), or minimize to the compact pill,
+        depending on the Shortcuts page toggle. Pressing it once more opens the bar again."""
+        if self.closing:
+            return
+        if self._summoned_already():
+            if getattr(self, "shortcut_again", shortcuts.DEFAULT_AGAIN) == "minimize":
+                if not getattr(self, "collapsed", False) and not getattr(self, "_compact_now", False) and getattr(self, "shrink", 0.0) < 1.0:
+                    return self._minimize()        # the first press folds it; the next one opens it again
+            elif self.ear and self.ear.on:
+                return self.toggle_mic()           # stop listening; the next press starts it again
+        self.collapsed = False                     # a fresh summon opens the bar again
+        if self.panel.shown:
+            self.panel.close()
+        self._partial("")
+        if (self.x, self.y) != self.home or self.away:
+            self._go_home()
+        self.typing = time.perf_counter()
+        self.root.deiconify()
+        self.root.lift()
+        self.root.attributes("-topmost", True)
+        self._reachable()
+        self._type_here()
+        if self.ear and not self.ear.on and not self.busy and not self.waiting:
+            self.toggle_mic()                      # start listening right away, unless it already is
+        self._show_status()
+        if self.screen_reader:
+            self._announce("ZeroDive is ready." + (" Listening." if self.ear and self.ear.on else ""))
+
     def _hotkey(self) -> None:
+        self._listen_hotkeys(self.hotkey_spec)
+
+    def _listen_hotkeys(self, spec: str, report=None) -> None:
+        """(Re)start the listener for the fixed shortcuts and `spec` as the summon shortcut."""
+        self._stop_hotkeys()
+        stop = threading.Event()
+
         def taken(shifted: bool):
             words = f"{TYPE_KEY} is taken by another program." if shifted else f"{HOTKEY} is taken by another program; use the mic button."
             self.ui.put(lambda: (self._add("step", words), self._announce(words)))
 
-        def dispatch(action):
-            if not MAC:
-                self.ui.put(action)
-            elif not self.closing:  # macOS already delivers shortcuts on the UI thread
-                action()
+        def done(ok: bool, problem: str):
+            if report is not None:
+                report(ok, problem)
+                return
 
-        desktop.hotkey(lambda: dispatch(self.toggle_mic), lambda: dispatch(self._call_keyboard), taken)
+            def show():
+                self.hotkey_ok, self.hotkey_problem = bool(ok), ("" if ok else problem)
+                if not ok:
+                    words = f"{shortcuts.display(self.hotkey_spec)} did not register: {problem} Change it in the settings."
+                    self._add("step", words)
+                    self._announce(words)
+            self.ui.put(show)
+
+        thread = threading.Thread(
+            target=desktop.hotkey,
+            args=(lambda: self.ui.put(self.toggle_mic), lambda: self.ui.put(self._call_keyboard), taken),
+            kwargs=dict(summon=lambda: self.ui.put(self._summon), spec=spec, report=done, stop=stop),
+            daemon=True,
+        )
+        self._hotkey_stop, self._hotkey_thread = stop, thread
+        thread.start()
+
+    def _stop_hotkeys(self) -> None:
+        stop, thread = self._hotkey_stop, self._hotkey_thread
+        self._hotkey_stop = self._hotkey_thread = None
+        if stop is not None:
+            stop.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(timeout=1.0)
+
+    def pause_hotkeys(self) -> None:
+        """Stop listening for the global shortcuts while the shortcut page waits for new keys."""
+        self._stop_hotkeys()
+
+    def resume_hotkeys(self) -> None:
+        """Listen again for the fixed shortcuts and the current summon shortcut, unless already running."""
+        if self._hotkey_thread is None:
+            self._listen_hotkeys(self.hotkey_spec)
+
+    def set_hotkey(self, spec: str, done) -> None:
+        """Try another shortcut for opening ZeroDive. When it cannot be registered, the old one stays.
+        `done(ok, message)` is always called, on the window's thread."""
+        ok, problem = shortcuts.check(spec)
+        if not ok:
+            return done(False, problem)
+        canon = shortcuts.normalize(spec)
+        if canon == self.hotkey_spec and self.hotkey_ok:
+            return done(True, f"{shortcuts.display(canon)} is already the shortcut.")
+        old = self.hotkey_spec
+        settled = {"value": False}
+
+        def finish(ok2: bool, problem2: str):
+            if settled["value"]:
+                return
+            settled["value"] = True
+            if ok2:
+                self.hotkey_spec, self.hotkey_ok, self.hotkey_problem = canon, True, ""
+                self._save(hotkey=canon)
+                done(True, f"Ready. {shortcuts.display(canon)} opens ZeroDive.")
+                return
+            # The new one did not register: listen for the old shortcut again and keep it.
+            self.hotkey_spec = old
+
+            def restored(ok3: bool, problem3: str):
+                self.hotkey_ok, self.hotkey_problem = bool(ok3), ("" if ok3 else problem3)
+
+            self._listen_hotkeys(old, report=lambda ok3, p3: self.ui.put(lambda: restored(ok3, p3)))
+            done(False, problem2 or "That shortcut could not be registered. The old one is kept.")
+
+        self._listen_hotkeys(canon, report=lambda ok2, p2: self.ui.put(lambda: finish(ok2, p2)))
+
+    def set_shortcut_again(self, mode: str) -> None:
+        """What a second press of the summon shortcut does while ZeroDive is already in front:
+        "stop" (stop listening) or "minimize" (fold the bar into its compact pill, keeping the microphone as it is)."""
+        mode = shortcuts.again(mode)
+        self.shortcut_again = mode
+        self._save(shortcut_again=mode)
+        self._announce(f"Second press of the shortcut will {shortcuts.AGAIN[mode]}.")
+
+    def toggle_shortcut_again(self) -> None:
+        """The Shortcuts page toggle: Stop listening on second press (On) or Minimize (Off)."""
+        self.set_shortcut_again("minimize" if getattr(self, "shortcut_again", shortcuts.DEFAULT_AGAIN) == "stop" else "stop")
 
     def quit(self) -> None:
         if self.closing:
@@ -1842,6 +2403,13 @@ class App:
         self.shutdown.set()
         self.stops += 1
         self.asides += 1
+        desktop.let_go()
+        try:
+            stopper = threading.Thread(target=codex_bridge.stop, daemon=True)   # only a bridge this process started
+            stopper.start()
+            stopper.join(0.8)
+        except Exception:  # noqa: BLE001 - closing must never wait on the bridge
+            pass
         if self.agent:
             self.agent.hands.stop("ZeroDive was closed")
         self.answers.put(None)
@@ -1854,6 +2422,8 @@ class App:
             with contextlib.suppress(Exception):
                 self.ear.close()
         self.back.visible(False)
+        if getattr(self, "tasks", None):
+            self.tasks.close()
         for part in (self.root, self.card, self.closer):
             part.withdraw()
         self.root.after(20, self._last_poll)
