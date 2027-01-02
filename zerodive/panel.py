@@ -318,7 +318,7 @@ class Panel:
         elif not note and waiting:
             note = "Looking up its thinking efforts\u2026"
         elif not note and model:
-            note = "Claude sets this itself here. Through OpenRouter you can choose." if model.provider == "anthropic" else "This model has no thinking efforts to choose from."
+            note = "This model has no thinking efforts to choose from."
         elif not note:
             note = "Choose a provider and add its key to begin."
         words = c.create_text(px(14), 0, anchor="nw", width=self.wide - px(28), text=note, font=self.fonts["small"], fill=BAD if self.bad else FAINT)

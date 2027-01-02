@@ -797,6 +797,19 @@ def test_what_was_just_compared_is_not_asked_again(make):
     assert not a._looked_over()
 
 
+def test_what_was_compared_with_a_page_that_it_read_is_not_asked_again_either(make):
+    a = make()
+    a.task, a._pages = "order the chairs that the hall keeper wants", [("Mail", "Mrs. Lund: eleven Birch chairs for the Garden room, please")]
+    shown = Scene(None, [control(1, "combobox", "Birch chairs", (0, 0, 9, 9)), control(2, "text", "For the Garden room of Mrs. Lund", (0, 20, 9, 29)), control(3, "button", "Place order", (0, 40, 9, 49))])
+    a.out = SimpleNamespace(history=["click #1  -> ok"], thoughts=[(1, "Form shows Birch chairs for the Garden room, as Lund's message says; ordering.")])
+    assert a._looked_over(shown)
+    assert not a._looked_over(Scene(None, shown.controls[2:]))                  # named, but not on the screen
+    a._pages = []
+    assert not a._looked_over(shown)                                            # on the screen, but nothing says that it was asked for
+    a.out.thoughts = [(1, "Everything is filled in, so I place the order.")]
+    assert not a._looked_over(shown)
+
+
 def test_a_named_control_that_only_moved_is_still_the_same(make):
     a = make()
     window = SimpleNamespace(hwnd=1)

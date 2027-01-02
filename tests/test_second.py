@@ -4,6 +4,7 @@ import time
 
 from test_goal import FakeModel, control, make  # noqa: F401 - make is a fixture
 from zerodive.models import ModelError
+from zerodive.result import Result
 from zerodive.second import AUDIT, Second
 
 LONG = "Open the shop page, find the blue lamp that costs less than twenty euros, put two of them into the basket and tell me what the total is"
@@ -123,6 +124,39 @@ def test_what_can_be_taken_back_needs_no_look_over(make):  # noqa: F811
 def test_what_had_to_wait_for_its_moment_is_looked_over_too(make):  # noqa: F811
     a, beside, out = audited(make, ["proven\n"], 'click "Show details"\nlook\n', *['done "Shown."\n'] * 3, task="When the blue lamp is on, show the details")
     assert out.answer == "Shown." and beside.systems == [AUDIT]
+
+
+def test_the_last_look_over_runs_while_the_last_words_are_written(make):  # noqa: F811
+    """It takes seconds, and so does the reply that says done."""
+    order = []
+    a = make('click "Send offer"\nlook\n', 'done "Sent."\n', controls=[control(1, "button", "Send offer", (0, 0, 50, 20))])
+    beside = Slow("proven\n")
+    stream, say = beside.stream, a.model.stream
+
+    def looked(*args, **more):
+        order.append("looked over")
+        yield from stream(*args, **more)
+
+    def said(*args, **more):
+        for piece in say(*args, **more):
+            if "done" in piece:
+                assert until(lambda: order)          # it has begun before the word is there
+                order.append("said")
+            yield piece
+    beside.stream, a.model.stream, a.model.twin = looked, said, lambda: beside
+    a.runner.run = lambda action: Result("ok", "now shows Sent")
+    beside.go.set()
+    assert a.run("Send the offer to Ines").answer == "Sent." and order == ["looked over", "said"]
+
+
+def test_a_verdict_that_was_begun_counts_only_for_its_screen_and_for_what_stands_there():
+    model = FakeModel("open\nThe date is wrong.\n", "proven\n", "open\nNobody wrote 14:30.\n", "open\nNot so.\n")
+    second = Second(model)
+    second.begin_audit("Booked for 9:15", "")
+    assert second.audit("Booked for 9:15", "", "Booked for 9:15.") == "The date is wrong." and len(model.asked) == 1
+    second.begin_audit("Booked for 9:15", "")
+    assert second.audit("Booked for 9:15", "", "Booked for 14:30.") == "Nobody wrote 14:30." and len(model.asked) == 3
+    assert second.audit("Another screen", "", "Booked.") == "Not so."
 
 
 def test_a_look_over_that_takes_too_long_is_given_up():

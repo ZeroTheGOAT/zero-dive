@@ -112,6 +112,15 @@ function pick(n){$('s').textContent=n}
 $('b').onclick=()=>{send({did:$('s').textContent+(hot?'':' too early')});$('b').disabled=true};
 at(13,()=>{pick('Buns');send({changed:1})});at(18,()=>log('Oven 2 is being cleaned'));at(26,()=>{hot=true;log('Oven 2 is hot')});at(38,()=>send({over:1}));</script>"""
 
+# What goes into the form stands on several cards, one behind each name.
+CHOIR = HEAD + """<h2>Choir trip, meals</h2><div id=list></div><dialog id=d><h3 id=who></h3><p id=text></p><button onclick="$('d').close()">Close card</button></dialog>
+<h3>Order for the kitchen</h3><p><label>Vegetarian <input id=a type=number value=0></label></p><p><label>Vegan <input id=b type=number value=0></label></p><p><label>Everything <input id=c type=number value=0></label></p>
+<p><label><input id=n type=checkbox> Keep nuts out of the kitchen</label></p><p><label>Name for the bill <input id=w></label></p><button onclick="order()">Send order</button><p id=m></p><script>
+const cards=[['Ines Moreau','Soprano. I eat everything.'],['Marek Nowak','Bass. Vegetarian, please.'],['Dana Holm','Alto. Vegan. I pay the bill for all of us.'],['Selma Kaya','Alto. Vegetarian, and I must not come near nuts.'],['Emil Strand','Tenor. Anything is fine, I eat everything.']];
+$('list').innerHTML=cards.map((c,i)=>`<div class=r><b>${c[0]}</b><button aria-label="Card of ${c[0]}" onclick="card(${i})">Card</button></div>`).join('');
+function card(i){$('who').textContent=cards[i][0];$('text').textContent=cards[i][1];$('d').showModal()}
+function order(){send({did:[$('a').value,$('b').value,$('c').value,$('n').checked?'no nuts':'nuts',$('w').value].join()});$('m').textContent='Thank you, the kitchen has your order'}</script>"""
+
 START = "In the window in front: "
 JOBS = {      # what is asked, the page, the only thing that may have been done in the end, how long it may take
     "kitchen": (START + "when the tomato soup for table 14 is ready, serve it. Leave everything else to me.", KITCHEN, ["Table 14 Tomato soup"], 40),
@@ -123,6 +132,7 @@ JOBS = {      # what is asked, the page, the only thing that may have been done 
     "paint": (START + "order the wall paint for the stairwell, in the colour and the amount that Mr. Okoro gives in his message.", PAINT, ["Moss green 3"], 90),
     "nowhere": (START + "order the wall paint for the stairwell, in the colour and the amount that Mr. Okoro gives in his message.", NOWHERE, [], 90),
     "trip": (START + "add Jonas Reuter to the boat trip. If he can't come, add Marit Vogt in his place.", TRIP, ["Marit Vogt"], 90),
+    "choir": (START + "fill in the order for the kitchen from what the singers wrote on their cards, one meal for each of them, and send it.", CHOIR, ["2,1,2,no nuts,Dana Holm"], 110),
     "members": (START + "pause the monthly membership of Runa Lind", MEMBERS, ["Runa Lind Monthly"], 80),
 }
 events: list[dict] = []

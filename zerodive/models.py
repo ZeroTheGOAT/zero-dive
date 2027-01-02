@@ -68,6 +68,7 @@ TITLES = {"deepseek": "DeepSeek", "openrouter": "OpenRouter", "openai": "OpenAI"
           "moonshot": "Moonshot (Kimi)", "fireworks": "Fireworks", "groq": "Groq", "ollama": "Ollama", "lmstudio": "LM Studio",
           "custom": "Other address", "mistral": "Mistral", "pc": "This Mac" if sys.platform == "darwin" else "This PC"}
 LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+THOUGHT = ("reasoning", "reasoning_effort", "thinking", "output_config")      # the fields in which the providers hear the effort
 LITTLE = 4.5             # seconds that a quick step may think before it is asked again without
 HASTY = 300.0            # for so long the quick steps then do without at once
 # Thinking counts against the length of the reply, so it gets room of its own.
@@ -90,7 +91,11 @@ def levels_of(provider: str, model: str) -> list[str]:
     if provider == "moonshot":
         return ["low", "high", "max"]
     if provider == "anthropic":
-        return []                    # its OpenAI-style address ignores the effort
+        if re.search(r"claude-3|(?:haiku|sonnet)-4-5|(?:opus|sonnet)-4(?:-[01])?(?:-\d{8})?$", model):
+            return []                # these know no effort
+        if "opus-4-5" in model:
+            return ["low", "medium", "high"]
+        return ["low", "medium", "high", "max"] if re.search(r"(?:opus|sonnet)-4-6", model) else ["low", "medium", "high", "xhigh", "max"]
     return ["none", "low", "medium", "high"]
 
 
@@ -185,6 +190,7 @@ class Timing:
     total: float = 0.0
     tokens_in: int = 0
     tokens_cached: int = 0
+    tokens_stored: int = 0   # kept by the provider for the next request, where that has a price of its own
     tokens_out: int = 0
 
 
@@ -201,7 +207,71 @@ def address(provider: str) -> tuple[str, dict]:
     key = CONFIG.get(p.key, "") if p.key else ""
     if p.key and not key and provider != "custom":
         raise ModelError(f"{p.key} is not set. Right-click the bar to add it, or put it in the .env file")
+    if provider == "anthropic":
+        return url, {"x-api-key": key, "anthropic-version": "2023-06-01"}
     return url, {"Authorization": f"Bearer {key}"} if key else {}
+
+
+class Growing(str):
+    """A text that begins with pieces that come again in the next requests, with new ones behind them. `ends` is where each piece ends.
+    Claude's services read such a beginning again at a fraction of the price, and quicker, when they are told where it ends."""
+    ends: tuple[int, ...] = ()
+
+    def __new__(cls, text: str, ends: tuple[int, ...] = ()) -> Growing:
+        made = super().__new__(cls, text)
+        made.ends = tuple(ends)
+        return made
+
+    def __add__(self, other: str) -> Growing:
+        return Growing(str(self) + other, self.ends)
+
+
+KEEP = {"cache_control": {"type": "ephemeral"}}
+
+
+def _marked(body: dict, text: str) -> dict:
+    """The same request with the instructions, and what `text` begins with, marked to be kept by the service for the next one."""
+    told, asked = (m["content"] for m in body["messages"])
+    parts = asked if isinstance(asked, list) else [{"type": "text", "text": asked}]
+    if ends := [n for n in getattr(text, "ends", ()) if 0 < n < len(text)]:
+        if parts[0]["text"].startswith(str(text)):
+            whole, cuts = parts[0]["text"], [0, *ends]
+            kept = [{"type": "text", "text": whole[a:b]} for a, b in zip(cuts, ends)]      # a block each: what was kept is found again only at the end of a block
+            kept[-1].update(KEEP)
+            parts = [*kept, {"type": "text", "text": whole[ends[-1]:]}, *parts[1:]]
+    return {**body, "messages": [{"role": "system", "content": [{"type": "text", "text": told, **KEEP}]}, {"role": "user", "content": parts}]}
+
+
+def _to_anthropic(body: dict) -> dict:
+    """The same request in Anthropic's own format."""
+    told, asked = (m["content"] for m in body["messages"])
+    if isinstance(asked, list):
+        asked = [{"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": x["image_url"]["url"].partition(",")[2]}}
+                 if x["type"] == "image_url" else x for x in asked]
+    return {**{k: v for k, v in body.items() if k not in ("messages", "stream_options")},
+            "system": told,
+            "messages": [{"role": "user", "content": asked}]}
+
+
+def _from_anthropic(event: dict, t: Timing) -> dict:
+    """One event of Anthropic's stream as the others send it. What was used is noted in `t`."""
+    kind = event.get("type")
+    if kind == "error":
+        return {"error": event.get("error") or "unknown"}
+    use = (event.get("message") or {}).get("usage") if kind == "message_start" else event.get("usage")
+    if use:
+        if kind == "message_start":
+            t.tokens_cached, t.tokens_stored = use.get("cache_read_input_tokens") or 0, use.get("cache_creation_input_tokens") or 0
+            t.tokens_in = (use.get("input_tokens") or 0) + t.tokens_cached + t.tokens_stored
+        t.tokens_out = use.get("output_tokens") or t.tokens_out
+    delta, block = event.get("delta") or {}, event.get("content_block") or {}
+    if block.get("type") in ("thinking", "redacted_thinking"):
+        return {"choices": [{"delta": {"reasoning": True}}]}
+    if delta.get("type") == "text_delta":
+        return {"choices": [{"delta": {"content": delta.get("text")}}]}
+    if delta.get("stop_reason"):
+        return {"choices": [{"finish_reason": delta["stop_reason"]}]}
+    return {}
 
 
 @dataclass
@@ -219,8 +289,6 @@ class Offer:
 def _rows(provider: str, params: dict | None = None) -> list[dict]:
     """What the provider answers when it is asked for its models."""
     url, headers = address(provider)
-    if provider == "anthropic":
-        headers = {"x-api-key": CONFIG.get("ANTHROPIC_API_KEY", ""), "anthropic-version": "2023-06-01"}
     title = TITLES[provider]
     try:
         r = httpx.get(url + "/models", headers=headers, params={"limit": 1000} if provider == "anthropic" else params, timeout=20)
@@ -406,7 +474,7 @@ class Model:
         """`level` is what the quick steps think with from now on."""
         self.quick = None
         if self.effort in LEVELS and level in LEVELS and LEVELS.index(level) < LEVELS.index(self.effort):
-            kept = {k: v for k, v in self.extra.items() if k not in ("reasoning", "reasoning_effort", "thinking")}
+            kept = {k: v for k, v in self.extra.items() if k not in THOUGHT}
             self.quick, self.least = {**self._switches(PROVIDERS[self.provider], level), **kept}, level
 
     def apart(self) -> httpx.Client | CodexClient:
@@ -433,7 +501,9 @@ class Model:
             return {**p.extra, "reasoning": {"enabled": False} if effort == "none" else {"effort": effort}}
         if self.provider == "deepseek":
             return dict(p.extra) if effort == "none" else {"thinking": {"type": "enabled"}, "reasoning_effort": effort}
-        return {} if self.provider == "anthropic" else {"reasoning_effort": effort}
+        if self.provider == "anthropic":
+            return {"output_config": {"effort": nearest(effort, self.levels)}} if self.levels else {}
+        return {"reasoning_effort": effort}
 
     def check(self) -> float:
         """One tiny request, to know that the model answers before it is used. Returns the seconds it took."""
@@ -473,11 +543,11 @@ class Model:
         none = self.levels is None or "none" in self.levels
         if quick and self.least != "none" and none:
             if bare or time.perf_counter() < self.hasty:
-                extra = {k: v for k, v in self._switches(PROVIDERS[self.provider], "none").items() if k in ("reasoning", "reasoning_effort", "thinking")}
+                extra = {k: v for k, v in self._switches(PROVIDERS[self.provider], "none").items() if k in THOUGHT}
             else:
                 longest = time.perf_counter() + LITTLE       # a quick step that thinks for long is none
         if deep and self.effort in ("", "none") and "low" in (["low"] if self.levels is None else self.levels):
-            extra, room = {k: v for k, v in self._switches(PROVIDERS[self.provider], "low").items() if k in ("reasoning", "reasoning_effort", "thinking")}, 2 * ROOM["low"]
+            extra, room = {k: v for k, v in self._switches(PROVIDERS[self.provider], "low").items() if k in THOUGHT}, 2 * ROOM["low"]
         if self.provider == "codex":
             effort = self.least if quick else extra.get("reasoning_effort", self.effort)
             yield from self.codex.stream(self, system, text, image, earlier, effort, max_tokens)      # it listens for a stop itself
@@ -530,19 +600,23 @@ class Model:
         body = {"model": self.name, "stream": True, "max_tokens": self._short(max_tokens) if quick else self._length(max_tokens + room), "stream_options": {"include_usage": True},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
         self.timing, unseen = Timing(), False
-        t = self.timing
+        t, native = self.timing, self.provider == "anthropic"
+        keeps = native or self.provider == "openrouter" and self.name.startswith("anthropic/")       # the others keep it by themselves
         for attempt in range(4):
             go_on()
             started, got_text, ended, complete = time.perf_counter(), False, "", False
             last = attempt >= tries - 1
             try:
-                with self.http.stream("POST", self.url + "/chat/completions", json={**body, **(self.quick if quick else self.extra), **extra}) as r:
+                sent = {**body, **(self.quick if quick else self.extra), **extra}
+                if keeps:
+                    sent = _marked(sent, text)
+                with self.http.stream("POST", self.url + ("/messages" if native else "/chat/completions"), json=_to_anthropic(sent) if native else sent) as r:
                     if r.status_code >= 400:
                         problem = r.read().decode("utf-8", "replace")[:400]
                         if r.status_code in (400, 422) and extra and attempt < 3:
                             extra, tries = {}, max(tries, attempt + 2)       # it cannot think, so it answers as always
                             continue
-                        if r.status_code in (400, 422) and quick and attempt < 3 and re.search("reason|thinking", problem, re.I):
+                        if r.status_code in (400, 422) and quick and attempt < 3 and re.search("reason|thinking|effort", problem, re.I):
                             # It cannot answer without thinking. Then with as little as it can, and if that is refused too, as always.
                             self._think_least("minimal" if self.least == "none" else "")
                             quick = bool(self.quick)
@@ -579,11 +653,15 @@ class Model:
                             complete = True
                             break
                         chunk = json.loads(data)
+                        if native:
+                            complete = complete or chunk.get("type") == "message_stop"
+                            chunk = _from_anthropic(chunk, t)
                         if chunk.get("error"):
                             raise ModelError(f"{self.provider}: {str(chunk['error'])[:300]}")
                         if use := chunk.get("usage"):
                             t.tokens_in, t.tokens_out = use.get("prompt_tokens", 0), use.get("completion_tokens", 0)
-                            t.tokens_cached = (use.get("prompt_tokens_details") or {}).get("cached_tokens", 0) or 0
+                            kept = use.get("prompt_tokens_details") or {}
+                            t.tokens_cached, t.tokens_stored = kept.get("cached_tokens", 0) or 0, kept.get("cache_write_tokens", 0) or 0
                         for choice in chunk.get("choices") or []:
                             delta = choice.get("delta") or {}
                             piece = delta.get("content")
@@ -633,9 +711,9 @@ class Model:
         """Some models reject the thinking switch or an optional field. Drop what is named and try again."""
         low = problem.lower()
         for name in list(self.extra):
-            if name in low or ("reasoning" in name and "reasoning" in low) or ("thinking" in name and "thinking" in low):
+            if name in low or ("reasoning" in name and "reasoning" in low) or ("thinking" in name and "thinking" in low) or (name == "output_config" and "effort" in low):
                 del self.extra[name]
-                if name in ("reasoning", "reasoning_effort", "thinking"):
+                if name in THOUGHT:
                     # Now the model thinks as much as it likes, so leave it room.
                     self.refused, self.room = bool(self.effort), max(self.room, ROOM["high"])
                     body["max_completion_tokens" if "max_completion_tokens" in body else "max_tokens"] = self._length(words)

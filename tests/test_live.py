@@ -94,7 +94,7 @@ def test_input_closes_the_old_plan_and_sends_a_new_frame_even_if_unchanged(visua
     out = agent.run("inspect the panel")
     assert executed == ["click #2"] and closed and out.answer == "Checked"
     assert len(requests) == 2 and all(image for _, _, image in requests)
-    assert "one desktop action" in requests[0][0] and "Write consecutive steps" not in requests[0][0]
+    assert "all steps that you know already in one reply" in requests[0][0] and "Write consecutive steps" not in requests[0][0]
     assert "after input 1" in requests[1][1] and "no visible change" in requests[1][1]
 
 
@@ -196,6 +196,130 @@ def test_what_answers_or_commits_is_never_done_ahead(visual, name):
     ('click #1\ndone "The rows are compact."\n', "make the rows compact", ())])
 def test_what_is_not_written_ahead(visual, reply, task, left):
     assert known_steps(visual, reply, menu, task=task, results=left) == [reply.split("\n")[0]]
+
+
+def browse(visual, reply, task="tell me what both notes say", close="Close details", top=300):
+    """A list of two entries. Each opens with a close button of its own, and read tells what it says."""
+    agent, done = visual(reply, 'done "ok"\n', 'done "ok"\n'), []
+    scene = agent.runner.look()
+    plainly = [*scene.controls, control(60, "link", "Order 17", (300, 200, 400, 230)), control(61, "link", "Order 18", (300, 240, 400, 270))]
+    shown = Scene(scene.window, plainly)
+    agent.eyes.scene = lambda: shown
+
+    def execute(action):
+        nonlocal shown
+        done.append((action.raw, len(agent.model.asked)))
+        if action.verb == "read":
+            return Result("ok", "read 3 lines", tell=f"read:\nNote {len(done)}: leave it at the gate")
+        opens = action.verb == "click" and action.target.name.startswith("Order")
+        shown = Scene(scene.window, [*plainly, control(70, "button", close, (700, top, 760, top + 30))] if opens else plainly)
+        return Result("ok", "now shows something else")
+    agent.runner.run = execute
+    agent.run(task)
+    return agent, [line for line, calls in done if calls == 1]
+
+
+BROWSE = 'click "Order 17"\nread\nclick "Close details"\nclick "Order 18"\nread\n'
+
+
+@pytest.mark.parametrize("task", ["tell me what both notes say", "when the van is there tell me what both notes say"])
+def test_entries_of_a_list_are_looked_through_in_one_reply(visual, task):
+    """Before the moment that a request waits for, too: nothing is changed by it."""
+    agent, done = browse(visual, BROWSE, task)
+    assert done == BROWSE.strip().split("\n")
+    assert "Note 2: leave it" in agent.model.asked[1][0] and "Note 5: leave it" in agent.model.asked[1][0]
+    escape = BROWSE.replace('click "Close details"', "press Escape")
+    assert browse(visual, escape, task)[1] == escape.strip().split("\n")
+
+
+@pytest.mark.parametrize("close, top", [("Close account", 300), ("Close order 17", 300), ("Close", -150)])
+def test_only_what_closes_the_entry_itself_follows_what_was_read(visual, close, top):
+    """Not a button that ends something, and not the one in the title bar that closes the whole window."""
+    window = visual().runner.look().window
+    top = window.rect[1] + 5 if top < 0 else top
+    assert browse(visual, BROWSE.replace("Close details", close), close=close, top=top)[1] == ['click "Order 17"', "read"]
+
+
+def test_a_button_that_closed_one_entry_may_close_the_next_ones(visual):
+    """By its name alone nobody knows what "Close card" does. Once it was pressed after a look, it is known."""
+    agent, done = visual('click "Order 17"\nread\n', 'click "Close card"\nclick "Order 18"\nread\nclick "Close card"\nclick "Order 17"\n', 'done "ok"\n', 'done "ok"\n'), []
+    scene = agent.runner.look()
+    plainly = [*scene.controls, control(60, "link", "Order 17", (300, 200, 400, 230)), control(61, "link", "Order 18", (300, 240, 400, 270))]
+    shown = Scene(scene.window, plainly)
+    agent.eyes.scene = agent.runner.look = lambda: shown
+
+    def execute(action):
+        nonlocal shown
+        done.append((action.raw, len(agent.model.asked)))
+        if action.verb == "read":
+            return Result("ok", "read 3 lines", tell=f"read:\nNote {len(done)}")
+        shown = Scene(scene.window, [*plainly, control(70, "button", "Close card", (700, 300, 760, 330))] if action.target.name.startswith("Order") else plainly)
+        return Result("ok", "now shows something else")
+    agent.runner.run = execute
+    agent.run("tell me what both notes say")
+    assert [n for _, n in done] == [1, 1, 2, 2, 2, 2, 2]
+
+
+@pytest.mark.parametrize("button, pictures", [("Send order", [True, True]), ("Show more", [True, False])])
+def test_a_form_that_was_just_filled_comes_with_a_picture_when_it_can_be_sent(visual, button, pictures):
+    """Without one the last click was held back for it, and that costs a whole reply."""
+    agent = visual('type #1 "Ada"\n', 'done "ok"\n', 'done "ok"\n')
+    scene = agent.runner.look()
+    shown = Scene(scene.window, [*scene.controls[1:], control(1, "edit", "Name", (300, 40, 400, 70)), control(90, "button", button, (300, 300, 400, 330))])
+    agent.eyes.scene = agent.runner.look = lambda: shown
+    agent.hands.sent = 0
+
+    def run(action):
+        agent.hands.sent += 1
+        return Result("ok", "it worked")
+    agent.runner.run = run
+    agent.run("write Ada into the list")
+    assert [image for _, image, _ in agent.model.asked][:2] == pictures
+
+
+def test_a_tick_box_whose_name_begins_like_an_answer_is_ticked_ahead(visual):
+    after = lambda controls: [*controls, control(50, "checkbox", "Keep me posted", (300, 300, 400, 330)), control(51, "button", "Keep", (300, 340, 400, 370))]
+    assert known_steps(visual, 'click #1\nset "Keep me posted" on\n', after, task="sign up") == ["click #1", 'set "Keep me posted" on']
+    assert known_steps(visual, 'click #1\nclick "Keep"\n', after, task="sign up") == ["click #1"]
+
+
+@pytest.mark.parametrize("changes, held", [(False, False), (True, True)])
+def test_a_filled_form_is_shown_with_the_next_screen_and_not_checked_twice(visual, changes, held):
+    """Only when a field holds something else by then is the last click held back."""
+    agent = visual('type #1 "Ada"\ntype #2 "Oslo"\ntype #3 "7"\n', "click #4\n", *(["click #4\n"] if held else []), 'done "ok"\n', 'done "ok"\n')
+    scene, did, looks = agent.runner.look(), [], []
+    fields = [control(n, "edit", name, (300, 40 * n, 400, 40 * n + 30)) for n, name in ((1, "Name"), (2, "Town"), (3, "Number"))]
+    shown = Scene(scene.window, [*fields, control(4, "button", "Save", (300, 300, 400, 330))])
+    agent.eyes.scene = agent.runner.look = lambda: shown
+
+    def form():
+        looks.append(1)
+        return 'edit "Name": "Ada"\nedit "Number": "7"\nedit "Town": ' + ('"Rome"' if changes and len(looks) > 1 else '"Oslo"')
+    agent.runner.form = form
+    agent.runner.run = lambda action: (did.append(action.raw), Result("ok", "it worked"))[1]
+    agent.run("write Ada from Oslo into the list")
+    assert did[-1] == "click #4" and len(did) == 4
+    assert 'the whole form holds now:\nedit "Name": "Ada"' in agent.model.asked[1][0]
+    assert ("Held back for one check" in agent.model.asked[2][0]) == held
+
+
+def test_a_page_with_only_a_search_box_is_no_form_to_check(visual):
+    """The fields were on the pages before this one."""
+    agent = visual('type #1 "Ada"\ntype #2 "Oslo"\ntype #3 "7"\n', "click #4\n", 'done "ok"\n', 'done "ok"\n')
+    scene, did = agent.runner.look(), []
+    fields = [control(n, "edit", name, (300, 40 * n, 400, 40 * n + 30)) for n, name in ((1, "Name"), (2, "Town"), (3, "Number"))]
+    agent.eyes.scene = agent.runner.look = lambda: Scene(scene.window, [*fields, control(4, "button", "Save", (300, 300, 400, 330))])
+    agent.runner.form = lambda: 'edit "Search": "Oslo"'
+    agent.runner.run = lambda action: (did.append((action.raw, len(agent.model.asked))), Result("ok", "it worked"))[1]
+    agent.run("write Ada from Oslo into the list")
+    assert did[-1] == ("click #4", 2) and "whole form" not in agent.model.asked[1][0]
+
+
+def test_a_button_does_not_follow_before_the_moment_and_a_tab_does(visual):
+    after = lambda controls: [*controls, control(50, "tab", "Times", (300, 300, 400, 330)), control(51, "button", "Ring", (300, 340, 400, 370))]
+    task = "when the bus is there ring the bell"
+    assert known_steps(visual, 'click #1\nclick "Times"\n', after, task=task) == ["click #1", 'click "Times"']
+    assert known_steps(visual, 'click #1\nclick "Ring"\n', after, task=task) == ["click #1"]
 
 
 def test_a_step_written_ahead_stays_in_the_program(visual, monkeypatch):
