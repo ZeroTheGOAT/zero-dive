@@ -1319,6 +1319,8 @@ class Reflex:
     # --- steering -----------------------------------------------------------------------------
     def do_steer(self, a: Action) -> Result:
         """Lead a snake over its board with the arrow keys, to one thing after the other, around walls and its own tail."""
+        if MAC:                          # it needs OpenCV
+            return Result("fail", "steer does not work on a Mac. Use press for the arrow keys", look=True)
         self._ready()
         self._last_click = None
         scene = self.eyes.scene()
@@ -1334,7 +1336,7 @@ class Reflex:
             self.hands.sleep(0.02)
         if not found:
             nothing = f"no board with a {a.words[1]} thing on it was found"
-            if MAC or not self.thinker():
+            if not self.thinker():
                 return Result("fail", nothing, look=True)
             return self.do_play(Action("play", raw="play"))      # the game goes on meanwhile, so it is not asked again what to do
         box, grounds, step = found

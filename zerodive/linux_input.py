@@ -85,13 +85,17 @@ _opening = threading.RLock()
 
 def session(fresh: bool = False) -> Session:
     """`fresh`: the old one is no longer good, because GNOME ended it or the screen changed."""
-    global _session
+    global _session, _own_at
     with _opening:
         if fresh and _session:
             _session.close()
             _session = None
         if _session is None:
-            _session = Session()
+            _own_at = float("inf")       # new devices and the first key of the session are ours: GNOME counts them as input of the user
+            try:
+                _session = Session()
+            finally:
+                _own_at = time.monotonic() * 1000
         return _session
 
 
@@ -181,6 +185,7 @@ def post(*events: tuple) -> bool:
     global _own_at
     try:
         on = session()
+        _own_at = float("inf")           # whoever looks while they go out sees ours
         if on.area != linux.virtual_screen():
             on = session(fresh=True)
         if _watching and any(e[:2] == ("key", ESC) for e in events):

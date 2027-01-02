@@ -6,6 +6,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+pytest.importorskip("cv2", exc_type=ImportError)         # not on a Mac
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 import snake_boards  # noqa: E402
 from test_reflex import blank, play  # noqa: E402, F401 - play is a fixture

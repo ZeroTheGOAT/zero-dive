@@ -63,6 +63,7 @@ class Second:
         self.notes, self.about, self.at, self.then = "", "", 0.0, 0
         self.looked = None        # how many steps were done at the last look
         self.revision, self.came = 0, 0.0
+        self.early: tuple[str, threading.Event, list[str]] | None = None      # a verdict that was begun before it was asked for: the screen it is about, whether it is there, and what it says
         model.tick, model.sleep = self._check, time.sleep
 
     def _check(self) -> None:
@@ -115,13 +116,41 @@ class Second:
 
     def audit(self, text: str, image: str, report: str, check=lambda: None, limit: float = 8.0) -> str:
         """What speaks against telling the user that it is finished, or "". The task waits for this, so never longer than `limit`."""
+        early, self.early = self.early, None
+        if early and early[0] == text and set(re.findall(r"\d[\d.:,]*\d|\d", report)) <= set(re.findall(r"\d[\d.:,]*\d|\d", text)):       # a number that stands nowhere needs a look of its own
+            start = time.perf_counter()
+            while not early[1].wait(0.02):
+                check()
+                if time.perf_counter() - start > limit:
+                    return ""
+            return "".join(early[2])
         return self._verdict(AUDIT, text, image, f"It wants to say: {report}", "open", "audit", check, limit) or ""
+
+    def begin_audit(self, text: str, image: str) -> None:
+        """The last step has just been taken. Look it over already while the assistant writes what it will say."""
+        if self.busy or self.over.is_set():
+            return
+        self.busy, self.early = True, (text, threading.Event(), [])
+        threading.Thread(target=self._audit_early, args=(image, *self.early), daemon=True, name="ZeroDive second look").start()
+
+    def _audit_early(self, image: str, text: str, ready: threading.Event, found: list[str]) -> None:
+        try:
+            found.append(self._verdict(AUDIT, text, image, "It will now say that the request is finished.", "open", "audit", self._check, 8.0, mine=True) or "")
+        except Stopped:
+            pass
+        except Exception as e:               # as without it
+            self.write(audit="failed", why=str(e)[:200])
+        finally:
+            self.busy = False
+            ready.set()
+            if self.over.is_set():
+                self.model.close()
 
     def read_up(self, text: str, image: str, about: str, check=lambda: None, limit: float = 6.0) -> str | None:
         """What was not read yet of a detail that the user said is written somewhere. "": it was read. None: there was no answer in time."""
         return self._verdict(READ_UP, text, image, about, "missing", "read_up", check, limit)
 
-    def _verdict(self, system: str, text: str, image: str, about: str, bad: str, called: str, check, limit: float) -> str | None:
+    def _verdict(self, system: str, text: str, image: str, about: str, bad: str, called: str, check, limit: float, mine: bool = False) -> str | None:
         start = time.perf_counter()
 
         def tick() -> None:
@@ -129,11 +158,11 @@ class Second:
             if time.perf_counter() - start > limit:
                 raise _Late
         try:
-            while self.busy:                     # it still thinks about an earlier screen, and has one connection
+            while self.busy and not mine:        # it still thinks about an earlier screen, and has one connection
                 tick()
                 time.sleep(0.02)
             self.model.tick = tick
-            got = "".join(self.model.stream(system, f"{text}\n\n(That is all the assistant sees. Do not write actions.)\n{about}\nYour verdict:",
+            got = "".join(self.model.stream(system, text + f"\n\n(That is all the assistant sees. Do not write actions.)\n{about}\nYour verdict:",
                                             image, max_tokens=300, tries=1, deep=True))
         except (_Late, ModelError) as e:
             self.write(**{called: "none"}, why=type(e).__name__)

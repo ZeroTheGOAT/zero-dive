@@ -82,7 +82,7 @@ def test_a_long_form_is_compared_once_before_it_is_saved(make):  # noqa: F811
     a = make(FILL + 'click "Save draft"\n', 'click "Save draft"\nexpect "x"\ndone "Saved."\n', controls=controls)
     a.model.stream = (lambda real: lambda *args, deep=False, **kw: (deeps.append(deep), real(*args, **kw))[1])(a.model.stream)
     deeps, ran = [], []
-    a.runner.form = lambda: 'edit "Code": empty'
+    a.runner.form = lambda: 'edit "Name": "a"\nedit "Town": "b"\nedit "Code": empty'
     a.runner.run = lambda action: ran.append(action.raw) or Result("ok", "fine")
     assert a.run("fill in the form and save it").status == "done"
     assert deeps == [False, True] and 'edit "Code": empty' in a.model.asked[1][0]

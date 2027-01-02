@@ -115,6 +115,34 @@ def test_the_users_typing_is_told_from_the_rest(shell, monkeypatch):
     assert not keys.typed_down() and keys.buttons_down() and keys.left_down()
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_what_zerodive_sends_while_it_opens_its_session_is_not_the_user(shell, monkeypatch, fails):
+    """GNOME counts the new keyboard and its first key as input, and that came at the start of every task."""
+    seen = []
+
+    class Opening:
+        def __init__(self):
+            shell["last"] = 9000
+            seen.append(keys.typed_down())
+            if fails:
+                raise RuntimeError("GNOME did not open a screen stream")
+    monkeypatch.setattr(keys, "Session", Opening)
+    monkeypatch.setattr(keys, "_session", None)
+    monkeypatch.setattr(keys, "_own_at", 1000.0)
+    monkeypatch.setattr(keys, "_before", (1000, [0, 0], 0))
+    monkeypatch.setattr(keys.time, "monotonic", lambda: 9.02)
+    if fails:
+        with pytest.raises(RuntimeError):
+            keys.session()
+    else:
+        keys.session()
+    assert seen == [False] and keys._own_at == pytest.approx(9020)
+    shell["last"] = 9060                                     # counted a little later
+    assert not keys.typed_down()
+    shell["last"] = 9500
+    assert keys.typed_down()
+
+
 def test_keys_are_where_the_kernel_has_them():
     assert [keys.KEYS[k] for k in ("1", "0", "q", "p", "a", "l", "z", "m", "/", "`", "f1", "f10", "f12")] == [2, 11, 16, 25, 30, 38, 44, 50, 53, 41, 59, 68, 88]
 
