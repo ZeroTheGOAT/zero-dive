@@ -61,6 +61,9 @@ class _Server:
         self.close = weakref.finalize(self, _stop, self.proc)
         self.inbox = queue.Queue()
         self.number = 0
+        self.early = {}                  # answers that came before somebody waited for them
+        self.ready = None                # the next thread, asked for ahead: its options and the number of that request
+        self.patience = 30               # seconds for an answer
         threading.Thread(target=_read, args=(self.proc.stdout, self.inbox), daemon=True).start()
 
     def send(self, **message):
@@ -91,16 +94,49 @@ class _Server:
                 raise ModelError("Codex requested a tool instead of answering ZeroDive.")
             return msg
 
-    def call(self, method, params, tick):
+    def ask(self, method, params) -> int:
+        """Send it, and do not wait. answer() gives what came of it."""
         self.number += 1
         self.send(id=self.number, method=method, params=params)
-        deadline = time.monotonic() + 30
-        while True:
+        return self.number
+
+    def answer(self, number, tick):
+        deadline = time.monotonic() + self.patience
+        while number not in self.early:
             msg = self.receive(tick, deadline)
-            if msg.get("id") == self.number:
-                if error := msg.get("error"):
-                    raise ModelError(f"Codex: {error['message'][:300]}")
-                return msg["result"]
+            if "id" in msg:              # all else is about a reply that nobody reads any more
+                self.early[msg["id"]] = msg
+        msg = self.early.pop(number)
+        if error := msg.get("error"):
+            raise ModelError(f"Codex: {error['message'][:300]}")
+        return msg["result"]
+
+    def call(self, method, params, tick):
+        return self.answer(self.ask(method, params), tick)
+
+    def thread(self, options, tick) -> str:
+        """A new thread for one request. The one that was prepared after the last request, when it is of the same kind."""
+        ready, self.ready = self.ready, None
+        prepared = self.early.pop(ready[1], None) if ready else None
+        self.early.clear()
+        if prepared:
+            self.early[ready[1]] = prepared
+        if ready and ready[0] == options:
+            return self.answer(ready[1], tick)["thread"]["id"]
+        if prepared and "result" in prepared:
+            self.ask("thread/unsubscribe", {"threadId": prepared["result"]["thread"]["id"]})
+        return self.call("thread/start", options, tick)["thread"]["id"]
+
+    def over(self, thread, turn, options) -> bool:
+        """This request is done with. `turn`: it is still being answered, and nobody wants the rest. Nothing here waits. False when the server is gone."""
+        try:
+            if turn:
+                self.ask("turn/interrupt", {"threadId": thread, "turnId": turn})
+            self.ask("thread/unsubscribe", {"threadId": thread})
+            self.ready = options, self.ask("thread/start", options)
+        except ModelError:
+            return False
+        return True
 
     def connect(self, tick):
         if not self.number:
@@ -150,6 +186,7 @@ class Client:
         self.idle = None
         self.closed = False
         self.lock = threading.Lock()
+        self.warming = None
 
     def close(self):
         with self.lock:
@@ -158,38 +195,85 @@ class Client:
                 self.idle.close()
                 self.idle = None
 
+    def warm(self) -> None:
+        """Start the server before the first request, and do not wait for it. That alone takes more than a second."""
+        self.warming = threading.Thread(target=self._warm, daemon=True, name="ZeroDive Codex")
+        self.warming.start()
+
+    def _warm(self) -> None:
+        server = None
+        try:
+            server = _Server()
+            server.connect(lambda: None)
+        except ModelError:               # the first request will say what is wrong
+            if server:
+                server.close()
+            return
+        self._keep(server)
+
+    def _keep(self, server) -> None:
+        with self.lock:
+            if not self.closed and not self.idle:
+                self.idle = server
+                return
+        server.close()
+
     def stream(self, model: Model, system, text, image, earlier, effort, max_tokens):
         model.tick()
         model.timing = timing = Timing()
         started = time.monotonic()
+        while (warming := self.warming) and warming.is_alive():
+            model.tick()
+            warming.join(0.02)
         with self.lock:
             if self.closed:
                 raise ModelError("The Codex connection is closed.")
             server, self.idle = self.idle, None
-        if not server or server.proc.poll() is not None:
+        # Each prompt already contains ZeroDive's context. Never carry over a previous task.
+        options = {"ephemeral": True, "modelProvider": "openai", "sandbox": "read-only",
+                   "approvalPolicy": "never", "environments": [],
+                   "baseInstructions": f"Return only the requested text. Do not use tools. Limit your reply to {max_tokens} tokens.\n{system}"}
+        if model.name != "default":
+            options["model"] = model.name
+        thread = None
+        if server:                       # the one of the last request. If it does not answer soon, a new one does
+            try:
+                if server.proc.poll() is None:
+                    server.patience = 3
+                    server.connect(model.tick)
+                    thread = server.thread(options, model.tick)
+                    server.patience = 30
+            except ModelError as e:
+                if e.status == 401:
+                    raise
+            finally:
+                if not thread:
+                    server.close()
+        if not thread:
             server = _Server()
+        works = False                    # it can take the next request
         try:
-            server.connect(model.tick)
-            # Each prompt already contains ZeroDive's context. Never carry over a previous task.
-            options = {"ephemeral": True, "modelProvider": "openai", "sandbox": "read-only",
-                       "approvalPolicy": "never", "environments": [],
-                       "baseInstructions": f"Return only the requested text. Do not use tools. Limit your reply to {max_tokens} tokens.\n{system}"}
-            if model.name != "default":
-                options["model"] = model.name
-            thread = server.call("thread/start", options, model.tick)["thread"]["id"]
+            if not thread:
+                server.connect(model.tick)
+                thread = server.thread(options, model.tick)
             params = {"threadId": thread, "input": _input(text, image, earlier)}
             if effort:
                 params["effort"] = effort
             turn = server.call("turn/start", params, model.tick)["turn"]["id"]
-            yield from _reply(server, model, thread, turn, timing, started)
-            server.call("thread/unsubscribe", {"threadId": thread}, model.tick)
-            with self.lock:
-                if not self.closed and not self.idle:
-                    self.idle, server = server, None
+            try:
+                yield from _reply(server, model, thread, turn, timing, started)
+            except ModelError:
+                raise
+            except BaseException:        # most replies are given up after their first steps, and a new server would cost the next one more than a second
+                works = server.over(thread, turn, options)
+                raise
+            works = server.over(thread, None, options)
         finally:
             timing.total = (time.monotonic() - started) * 1000
             model.thinking = False
-            if server:
+            if works:
+                self._keep(server)
+            else:
                 server.close()
 
 

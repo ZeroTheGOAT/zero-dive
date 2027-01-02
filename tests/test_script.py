@@ -161,7 +161,8 @@ def test_own_voice_is_not_a_command():
 @pytest.mark.parametrize("task", [
     "What is 47 times 12?", "what's on my screen", "Which button should I click?", "Okay, so where is the export button?", "Is this safe?",
     "Can you tell me what this error means?", "Open calculator and tell me what 47 times 12 is.", "Explain this page.", "How do I crop this?",
-    "Open calculator. What is 47 times 12?", "Read this out for me.", "Do I have any unread mail?", "And the second one?", "Can I close this?"])
+    "Open calculator. What is 47 times 12?", "Read this out for me.", "Do I have any unread mail?", "And the second one?", "Can I close this?",
+    "When is the soup ready?", "When does it open, and where?", "When the soup is ready, tell me how much is left.", "When it opens?"])
 def test_questions_get_subtitles(task):
     assert wants_answer(task)
 
@@ -169,7 +170,8 @@ def test_questions_get_subtitles(task):
 @pytest.mark.parametrize("task", [
     "Open calculator.", "Can you open the calculator?", "Could you please close Brave?", "Click the second one.", "Okay, press it for me.",
     "Minimize Claude Code?", "Type hello, how are you?", "Search for what is the capital of France.", "Do it again.", "Scroll down.",
-    "Would you click Save and then close the window?", "Draw a circle around the star.", "Go back and open the first video."])
+    "Would you click Save and then close the window?", "Draw a circle around the star.", "Go back and open the first video.",
+    "When the soup is ready, serve it.", "When Anna joins, mute her and go on.", "In the front window: when it says Open, click Start."])
 def test_commands_get_none(task):
     assert not wants_answer(task)
 

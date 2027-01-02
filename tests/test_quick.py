@@ -8,7 +8,7 @@ import pytest
 from test_goal import Eyes, Hands, control, make  # noqa: F401 - make is a fixture
 from zerodive import models
 from zerodive.agent import NO_REQUEST
-from zerodive.eyes import Scene
+from zerodive.eyes import Control, Scene
 from zerodive.models import Model
 from zerodive.runner import Result, Runner
 from zerodive.script import parse
@@ -170,7 +170,8 @@ def test_the_quick_way_keeps_everything_but_the_thinking(monkeypatch):
     assert m.quick["reasoning"] == {"enabled": False} and m.quick["provider"] == m.extra["provider"] and m.extra["reasoning"] == {"effort": "low"}
     assert Model("openrouter:a/b", "none").quick is None
     assert Model("openrouter:a/b", "low", {"levels": ["low", "high"]}).quick is None        # it always thinks
-    assert Model("deepseek", "high").quick == {"thinking": {"type": "disabled"}}
+    assert Model("deepseek", "low").quick == {"thinking": {"type": "disabled"}}
+    assert Model("deepseek", "high").quick == {"thinking": {"type": "enabled"}, "reasoning_effort": "low"}     # more than low: a little on every step
 
 
 # --- fewer needless steps ----------------------------------------------------------------------
@@ -245,6 +246,50 @@ def shop():
         out += [Control(len(out) + 1, "text", name, (x, 100, x + 80, 120)), Control(len(out) + 2, "text", "$4.00", (x + 90, 100, x + 130, 120)),
                 Control(len(out) + 3, "button", "Add to cart", (x, 140, x + 100, 170))]
     return Scene(None, out)
+
+
+def people(place, lines=("{}", "Weekly plan", "since May"), pitch=90, tall=30, names=("Runa Lind", "Runa Lindqvist", "Omar Haddad")):
+    """A list with several lines in every row and the same button at the end. `place`: where the button begins, from the top of its row."""
+    out = [Control(1, "header", "Customers", (30, 10, 200, 40))]
+    for n, name in enumerate(names):
+        top = 80 + n * pitch
+        for k, words in enumerate(lines):
+            out.append(Control(len(out) + 1, "text", words.format(name), (30, top + 20 * k, 160, top + 20 * k + 18)))
+        out.append(Control(len(out) + 1, "button", "More actions", (800, top + place, 830, top + place + tall)))
+    return Scene(None, out)
+
+
+@pytest.mark.parametrize("scene", [
+    people(14), people(14, pitch=75), people(21, tall=16), people(0), people(28),                      # beside the middle, the top or the end of its row
+    people(14, ("Weekly plan", "since May", "{}")), people(64, pitch=120),                              # the name is the last line; a card with the button at its end
+    people(5, ("{}", "Weekly plan"), pitch=60), people(0, ("{}",), pitch=40)])
+def test_the_button_of_a_row_with_several_lines_is_found_by_any_of_its_words(scene):
+    from zerodive.eyes import labels
+    r, buttons = Runner.__new__(Runner), [c for c in scene.controls if c.role == "button"]
+    r.seen = scene
+    for c, name in zip(buttons, ("Runa Lind", "Runa Lindqvist", "Omar Haddad")):
+        assert [x.id for x in r._match_name(scene, parse(f'click "More actions" by "{name}"').target)] == [c.id]
+        assert name in labels(scene.controls)[c.id] and "Customers" not in labels(scene.controls)[c.id]
+
+
+@pytest.mark.parametrize("by, found", [("Runa Lind Weekly plan", True), ("Weekly plan Runa Lind", True), ("Runa Lind Monthly plan", False), ("Runa", True)])
+def test_a_row_is_found_by_two_of_its_lines_together(by, found):
+    from zerodive.runner import Runner
+    scene = people(14)
+    first = next(c for c in scene.controls if c.role == "button")
+    assert Runner._in_scope(scene, first, by) is found
+    other = [c for c in scene.controls if c.role == "button"][2]
+    assert not Runner._in_scope(scene, other, by)
+    since = [c for c in scene.controls if c.name == "since May"]             # the last line of a row belongs to its first
+    assert Runner._in_scope(scene, since[0], by) is found and not Runner._in_scope(scene, since[2], by)
+
+
+def test_a_list_beside_others_does_not_lend_its_words():
+    from zerodive.eyes import labels
+    scene = people(14)
+    scene.controls += [Control(len(scene.controls) + 1 + k, "link", f"Folder {k}", (1000, 60 + 26 * k, 1100, 80 + 26 * k)) for k in range(14)]
+    buttons = [c for c in scene.controls if c.role == "button"]
+    assert [labels(scene.controls)[c.id].startswith(name) for c, name in zip(buttons, ("Runa Lind ", "Runa Lindqvist", "Omar Haddad"))] == [True] * 3
 
 
 def test_one_of_many_buttons_with_the_same_name():

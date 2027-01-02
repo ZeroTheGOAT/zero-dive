@@ -14,8 +14,8 @@ from .aim import TRAINERS
 from .allow import EVERY_TIME, Allowed, kinds, foreign
 from .files import Downloads, find, size
 from .timer import Timer, spell
-from . import ground
-from .eyes import ACTIONABLE, Control, Eyes, Pane, Scene, changed_fraction, hides, labels, nearest_dot, tells_nothing, thumbnail
+from . import ground, repeat
+from .eyes import ACTIONABLE, Control, Eyes, Pane, Scene, changed_fraction, hides, labels, nearest_dot, row_of, tells_nothing, thumbnail
 from .hands import Hands, InputBlocked, Interrupted
 from .instructions import Instructions
 from .local_plan import LocalPlan, Reaction
@@ -29,7 +29,7 @@ from .script import THING, Action, Target, number_in
 from .selecting import Selecting, shown
 from .system import MAC, SYSTEM, desktop, keys
 from .undo import BROWSERS, Field, Steps
-from .verification import masked, matches_state, positive_phrase, same_entry
+from .verification import masked, matches_state, positive_phrase, same_entry, unmarked
 from .watch import Surprise, Watch
 from . import webosu
 
@@ -76,7 +76,7 @@ class View:
 
 
 def norm(s: str) -> str:
-    return re.sub(r"(?<=\d),(?=\d{3})", "", re.sub(r"\s+", " ", s.replace("&", "").replace("…", "").replace("...", "")).strip().casefold())  # 1,639 is 1639
+    return re.sub(r"(?<=\d),(?=\d{3})", "", re.sub(r"\s+", " ", unmarked(s).replace("&", "").replace("…", "").replace("...", "")).strip().casefold())  # 1,639 is 1639
 
 
 def says(text: str, want: str) -> bool:
@@ -98,6 +98,13 @@ def _timeless(s: str) -> str:
 def _countless(s: str) -> str:
     """The name without its numbers: "39 seats left" and "38 seats left" are the same thing at two moments. B12 and INV-204 are names, not counts."""
     return re.sub(r"(?<![^\W_])(?<![^\W\d_]-)\d+(?:[.,:]\d+)*", "#", _timeless(s))
+
+
+def _entry(s: str) -> str:
+    """As _countless, but a long number is the name of an entry, as 4031877 in a list of invoices is, and no count."""
+    if re.fullmatch(r"\s*#?\d{4,}\s*", s):
+        return s.strip()
+    return re.sub(r"(?<![^\W_])(?<![^\W\d_]-)(?!\d{5,}(?![\w.,:]))\d+(?:[.,:]\d+)*", "#", _timeless(s))
 
 
 def _counts(before: str, now: str, seconds: float) -> bool:
@@ -125,6 +132,8 @@ COMMIT = re.compile(r"\b(?:send|submit|pay|buy|purchase|checkout|place order|ord
                     r"book|reserve|register|sign up|confirm|notify|escalate|delete|cancel booking)\b", re.I)
 # "Cancel" alone closes a dialog, "Cancel order 4" does not
 _ENDS = re.compile(r"(?:yes,?\s+)?(?:cancel|void|refund|withdraw|decline|reject|terminate)\s+(?!changes|edit|and\s+(?:close|return))\w", re.I)
+# Each click on these does more of the same
+_ADDS = re.compile(r"(?:add|new|create|insert|plus|duplicate|copy|more|next|previous|increase|decrease|undo|redo)\b|[+\-]", re.I)
 # This goes to a page where one pays, and pays nothing itself
 _LEADS_TO = re.compile(r"(?:proceed|continue|go|return|back)\s+to\s+(?:the\s+|your\s+)?(?:secure\s+)?(?:checkout|cart|basket|payment)(?:\s+[—-]\s.*)?$", re.I)
 _MONTH = (r"(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?")
@@ -354,6 +363,8 @@ class Runner(Selecting, Reflex):
         self._exact_checks: set[tuple] = set()
         self.changes = Changes()
         self.seen_sequence = self.message_calls = 0
+        self.told_lines: set[str] = set()        # new lines that ended a wait, because they can be the event in other words
+        self.moment = self.questioned = ""       # what the request waits for; the request for which a program was sent back once
         self.deadline = None
 
     @staticmethod
@@ -517,6 +528,7 @@ class Runner(Selecting, Reflex):
 
     def run(self, action: Action) -> Result:
         start, first = time.perf_counter(), self.hands.sent
+        shown, made = self.seen, self._made
         was = self.steps.before(action)
         if action.verb not in ("expect", "wait"):
             self.watch.acts(action)
@@ -547,10 +559,15 @@ class Runner(Selecting, Reflex):
             break
         if action.verb == "wait":
             self.on_timer(None, "")
+        if action.verb == "click" and action.target and result.status == "ok" and self._made and self._made != made:
+            c = shown.by_id(action.target.id) if shown and action.target.id is not None else None
+            maker = (c.role, c.name) if c else ("", action.target.name or "")
+            self._redone = self._redone if maker == self._maker else 0
+            self._maker, self._touched = maker, getattr(self.hands, "waited", 0.0)
         if was is not None:
             self.steps.after(action, was, result, self.hands.sent != first)
         if action.verb not in ("expect", "wait"):
-            self.watch.when = time.perf_counter()
+            self.watch.when = self._ran = time.perf_counter()
         result.proves = result.proves or result.status == "ok" and action.verb in ("open", "close", "focus", "minimize", "maximize", "hover")
         front = desktop.pid_of(desktop.foreground()) if desktop.foreground() else 0
         self._front_pid = 0 if front in desktop.OWN_PIDS else front        # the user may have opened our settings meanwhile
@@ -565,6 +582,7 @@ class Runner(Selecting, Reflex):
 
     _came: dict = {}
     _looked = 0.0
+    _ran = 0.0      # when the last step was over
     JUST = 8.0      # seconds: an event that came up while the model was still writing what to wait for
 
     def look(self) -> Scene:
@@ -626,10 +644,16 @@ class Runner(Selecting, Reflex):
             l, top, r, b = t.rect
             if top <= y <= b and (r <= c.rect[0] or l >= c.rect[2]):
                 return True
+            if any(t is w for w in row_of(scene, c)):        # a name above the middle of a row with two or three lines
+                return True
             if l <= x <= r and 0 <= c.rect[1] - b <= max(32, b - top):
                 if not any(u.rect[0] <= x <= u.rect[2] and b <= u.center[1] < c.rect[1] for u in neighbors):
                     return True
-        return False
+        # "Oat milk 1 litre" can be two lines of the row. Each has to be named whole, and nothing may be left over.
+        left = want
+        for name in sorted((norm(t.name) for t in row_of(scene, c)), key=len, reverse=True):
+            left = re.sub(rf"(?<!\w){re.escape(name)}(?!\w)", " ", left, count=1) if name else left
+        return left != want and not re.search(r"\w", left)
 
     def _match_name(self, scene: Scene, target: Target) -> list[Control]:
         want = norm(target.name or "")
@@ -721,6 +745,8 @@ class Runner(Selecting, Reflex):
         end = time.perf_counter() + (self.FIND if timeout is None else timeout)
         previous, problem, first = None, "", True
         still_since, screen = time.perf_counter(), None
+        if self.seen and self.seen.taken:            # the time that the model took to answer counts too, when nothing has been done since
+            still_since, screen = max(self.seen.taken, self._ran, still_since - 1.7), self._still(self.seen)
         while True:
             scene = self.eyes.scene()
             if self._still(scene) != screen:         # a clock that ticks does not bring the control back
@@ -1061,6 +1087,55 @@ class Runner(Selecting, Reflex):
         old, new = ({(c.role, c.name) for c in s.controls if c.name and _timeless(c.name) != "<time>"} for s in (before, now))
         came = new - old
         self._made = {k for k in self._made if k in new} | (came if len(came) <= 3 else set())       # more is another page
+        self._spots = {(c.role, c.name): c.rect for c in now.controls if (c.role, c.name) in self._made}
+
+    keeps = False            # the request waits for something, so what was prepared has to stand until it comes
+    known: set = set()       # what has been on the screen in this task
+    put = ""                 # what was put back, for the model
+    _maker: tuple = ("", "")
+    _spots: dict = {}
+    _redone, _touched = 0, 0.0
+
+    def put_back(self, scene: Scene) -> bool:
+        """The program chose something else while the request still waits for its moment. Then the click that had chosen the right one is made again
+        at once, because the moment can be over before the model has seen it. Only where the button names what it chooses and something else
+        stands in its place now: a message that only went away, or a line that was added, is nothing to click for again."""
+        role, name = self._maker
+        if not (self.keeps and name and self._made and self._redone < 3 and scene.readable and scene.controls) or self.hands.meddled \
+                or getattr(self.hands, "waited", 0.0) != self._touched or self.weighty(name) or _ADDS.match(name.strip()):
+            return False
+        there = {(c.role, c.name) for c in scene.controls}
+        lost = [k for k in self._made if k not in there]
+        again = [c for c in scene.controls if c.name == name and c.enabled and c.role in ACTIONABLE and role in ("", c.role)]
+        if not lost or len(again) != 1:
+            return False
+        for k in lost:
+            spot = self._spots.get(k)
+            if not spot or norm(k[1]) not in norm(name) or not any(
+                    c.role == k[0] and c.name and abs(c.rect[0] - spot[0]) < 4 and abs(c.rect[1] - spot[1]) < 4 for c in scene.controls):
+                return False
+        self._redone += 1
+        made, seen, self.seen = self._made, self.seen, scene
+        try:
+            result = self.run(Action("click", Target(id=again[0].id), raw=f'click "{name}"'))
+        finally:
+            self.seen = seen
+        if result.status != "ok":
+            return False
+        self._made = made
+        self.put = (f'The program had chosen something else instead of "{lost[0][1][:60]}", so "{name[:60]}" was clicked again at once, and it stands again as you had it. '
+                    "Do not click it once more")
+        return True
+
+    def was_elsewhere(self, words: str) -> bool:
+        """The user named it and it has been on the screen in this task, so it stands somewhere and need not come. Said once for each name."""
+        want = norm(words)
+        if len(want) < 4 or want in self._elsewhere or not says(norm(self.task), want) or not any(says(norm(k), want) for k in self.known):
+            return False
+        self._elsewhere = self._elsewhere | {want}
+        return True
+
+    _elsewhere: frozenset = frozenset()
 
     def _undone(self, scene: Scene) -> str:
         """What its own steps had brought and is gone again, told once."""
@@ -1084,7 +1159,7 @@ class Runner(Selecting, Reflex):
         if new:
             said = "now shows " + ", ".join(f'{c.role} "{(c.name or c.value)[:50]}"' + (f" ({c.state})" if c.state else "") for c in new[:3])
             no = next((c.name for c in new if c.role in ("text", "header", "group", "listitem") and len(c.name) < 200 and REFUSES.search(c.name)), "") if len(new) <= 10 else ""
-            return said + (f'. The program seems to refuse it: "{no[:160]}". Then the step is not done yet: read the whole message and see to it before you go on. If it says that something is there already, look what that is for: it may be there for another reason' if no else "")
+            return said + (f'. The program seems to refuse it: "{no[:160]}". Then the step is not done yet: read the whole message and see to it before you go on. If it says that something is there already, look what that is for: it may be there for another reason, or the one you chose is not the one that is meant now. Who or what it is can have changed since you looked it up, so look it up once more' if no else "")
         now, before = (Counter((c.role, c.name) for c in s.controls) for s in (b, a))
         named = lambda keys: ", ".join(f'{role} "{name[:50]}"' for role, name in keys[:3])
         words = lambda x, y: [k for k in x if x[k] > y[k] and k[1] and _timeless(k[1]) != "<time>"]
@@ -1272,10 +1347,25 @@ class Runner(Selecting, Reflex):
         if result.status == "weak" and control and control.role == "cell" and count == 1 and button == "left":
             # A cell is only the space around a link or a button, and that can be below the edge of the list.
             l, t, r, b = control.rect
+            if again and not self._plan and (found := self._brought_up(scene, control)):
+                return self._click(replace(action, target=Target(name=found.name, role=found.role)), button, count, False)
             inside = [c for c in scene.controls if c.role in ("button", "link", "checkbox") and l <= c.center[0] < r and t <= c.center[1] < b]
             result.note += (f'. Click what is in the cell instead: {inside[0].role} "{inside[0].name[:60]}"' if inside else
                             ". The cell itself may do nothing. If the row is cut off at the edge of the list, scroll until all of it can be seen, then click the link or button in it")
         return result
+
+    def _brought_up(self, scene: Scene, cell: Control) -> Control | None:
+        """The link or button with the name of this cell, which a list shows only once all of its row is in view."""
+        same = lambda s: [c for c in s.controls if c.role in ("button", "link") and c.enabled and c.name and norm(c.name) == norm(cell.name)]
+        x, y = cell.center
+        pane = self._pane(scene, "down", (x, y))
+        area = pane.rect if pane else scene.window.rect if scene.window else None
+        if not cell.name or not area or same(scene) or y < (area[1] + 2 * area[3]) // 3 or self._at_end(pane, "down") or self._no_scroll("down"):
+            return None
+        self.hands.scroll(x, y, 0, -3)
+        self.hands.sleep(0.2)
+        found = same(self.eyes.scene())
+        return found[0] if len(found) == 1 else None
 
     def _unticked(self, control: Control | None, before: Scene) -> Control | None:
         """The checkbox or radio button, if it is still as it was before the click. That something else on the page changed proves nothing."""
@@ -1475,7 +1565,7 @@ class Runner(Selecting, Reflex):
             return self.do_aim(Action("aim", words=("auto",), raw="aim"))
         if a.more:
             return self._click_each(a)
-        return self._click(a)
+        return repeat.press(self, a) if a.until else self._click(a)
 
     def _shape_if_one(self, name: str) -> tuple[Control, Scene] | None:
         try:
@@ -2450,6 +2540,8 @@ class Runner(Selecting, Reflex):
             """That very control, whatever it says by now."""
             return next((c for c in scene.controls if numbered.key and c.key == numbered.key), None) or self._same_control(scene, numbered) or self._same_place(scene, numbered)
         while True:
+            if self.put_back(scene):
+                scene = self.eyes.scene()
             self.changes.observe(scene, time.perf_counter())
             if self.deadline is not None and time.perf_counter() >= self.deadline:
                 return Result("fail", "the requested time limit passed before the action")
@@ -2531,6 +2623,17 @@ class Runner(Selecting, Reflex):
                 return Result("fail", bad + back())
             self.hands.sleep(0.05)
 
+    def checked(self, a: Action, scene: Scene) -> Control | None:
+        """The one control whose value an expectation is about."""
+        if a.target.id is None:
+            found = self._match_name(scene, a.target)
+            return found[0] if len(found) == 1 else None
+        try:
+            c = self._relocate(scene, a.target.id) or self._same_place(scene, self.seen.by_id(a.target.id))
+        except Miss:
+            return None
+        return c if c and self._in_scope(scene, c, a.target.near) else None
+
     def holds(self, a: Action, scene: Scene) -> bool:
         """Is this expectation true of the given scene?"""
         kind = a.words[0]
@@ -2541,17 +2644,10 @@ class Runner(Selecting, Reflex):
         if kind == "gone":
             return scene.readable and not scene.truncated and not self._has_text(scene, a.text)
         if kind in ("value", "contains"):
-            if a.target.id is not None:
-                try:
-                    c = self._relocate(scene, a.target.id) or self._same_place(scene, self.seen.by_id(a.target.id))
-                except Miss:
-                    c = None
-                found = [c] if c and self._in_scope(scene, c, a.target.near) else []
-            else:
-                found = self._match_name(scene, a.target)
+            c = self.checked(a, scene)
             if kind == "contains":
-                return len(found) == 1 and norm(a.text) in norm(found[0].value or found[0].name)
-            return len(found) == 1 and self._value_matches(a, found[0])
+                return c is not None and norm(a.text) in norm(c.value or c.name)
+            return c is not None and self._value_matches(a, c)
         if self.check_key(a, scene) in getattr(self, "_exact_checks", ()):
             return self.receipt(a, scene)
         if kind == "beside":
@@ -2573,8 +2669,8 @@ class Runner(Selecting, Reflex):
         # The words themselves, not a big area that is named after them or has them somewhere in it.
         its = [c for c in scene.controls if norm(c.name) == b] or [c for c in scene.controls if c.role != "document" and whole.search(norm(c.name))]
         for t in mine:
-            if whole.search(norm(t.name)) and a != b:
-                return True                      # "Review, Thursday 14:00"
+            if (whole.search(norm(t.name)) or whole.search(norm(t.value))) and a != b:
+                return True                      # "Review, Thursday 14:00", or a field and what it holds
             x, y = t.center
             for c in its:
                 l, top, r, bottom = c.rect

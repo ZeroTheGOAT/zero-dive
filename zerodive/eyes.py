@@ -10,6 +10,7 @@ import io
 import multiprocessing as mp
 import re
 import time
+from collections import Counter
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -17,6 +18,7 @@ import numpy as np
 
 from .system import MAC, desktop
 
+_WORDS = {"text", "link", "header", "listitem", "cell", "image", "group"}       # what a row can be told by
 ROLES = {
     50012: "progress",
     50000: "button", 50002: "checkbox", 50003: "combobox", 50004: "edit", 50005: "link", 50006: "image",
@@ -107,21 +109,126 @@ def hides(scene: Scene) -> bool:
     return tells_nothing(scene) or sum(c.role in ACTIONABLE and bool(c.name) for c in scene.controls) < 8
 
 
-def labels(controls: list[Control]) -> dict[int, str]:
-    """What stands next to each of several buttons that look the same: {id: "Oat milk"} for one of nine "Add to cart"."""
+def _alike(controls: list[Control]) -> dict[tuple, list[Control]]:
+    """Controls that one cannot tell apart by their name, such as the nine "Add to cart" of a shop."""
     groups: dict[tuple, list[Control]] = {}
     for c in controls:
         if c.role in ACTIONABLE and c.name and c.role not in ("document", "cell"):
             groups.setdefault((c.role, c.name), []).append(c)
-    texts = [c for c in controls if c.name and len(c.name) < 200 and c.role in ("text", "link", "header", "listitem", "cell", "image", "group")][:400]
+    return {key: same for key, same in groups.items() if 1 < len(same) <= 80}
+
+
+def _around(controls: list[Control], name: str, same: list[Control]) -> list[Control]:
+    """The words that can say which of them is which: not their own caption, nor something that one of them lies in."""
+    inside = lambda a, b: a.rect[0] >= b.rect[0] and a.rect[1] >= b.rect[1] and a.rect[2] <= b.rect[2] and a.rect[3] <= b.rect[3]
+    return [t for t in controls if t.name != name and not any(inside(c, t) or inside(t, c) for c in same)]
+
+
+def _split(lines: list[Control], above: int, below: int) -> tuple[int, int]:
+    """Where between two rows the one ends and the next begins: at the widest gap. Returns how many of these lines belong to the upper one, and that gap."""
+    edges = [above, *(y for t in lines for y in (t.rect[1], t.rect[3])), below]
+    gaps = [edges[i + 1] - edges[i] for i in range(0, len(edges), 2)]
+    widest = max(gaps)
+    if sum(g * 1.25 >= widest for g in gaps) > 1:          # lines at even distances say nothing, so the nearer button gets them
+        return sum(t.center[1] * 2 < above + below for t in lines), widest
+    return gaps.index(widest), widest
+
+
+def rows(controls: list[Control]) -> dict[int, list[Control]]:
+    """What stands in the row of each of several buttons that look the same and stand below each other, in reading order.
+    A row often has two or three lines, such as a name and a remark below it, with the button beside the middle. The line next to
+    the button is not always the one that names the row, and the closest line can belong to the row above or below."""
+    texts = [c for c in controls if c.name and len(c.name) < 200 and c.role in _WORDS][:400]
+    out: dict[int, list[Control]] = {}
+    for (_, name), same in _alike(controls).items():
+        columns: list[list[Control]] = []
+        for c in sorted(same, key=lambda c: c.center[0]):
+            if columns and abs(columns[-1][0].center[0] - c.center[0]) <= 12:
+                columns[-1].append(c)
+            else:
+                columns.append([c])
+        long = [sorted(x, key=lambda c: c.rect[1]) for x in columns if len(x) > 1]
+        if len(long) != 1 or any(a.rect[3] > b.rect[1] for a, b in zip(long[0], long[0][1:])):
+            continue                         # several beside each other, as in a shop: there the closest words count
+        column = long[0]
+        strays = [c for x in columns if len(x) == 1 for c in x]
+        far = lambda t, c: max(t.rect[0] - c.rect[2], c.rect[0] - t.rect[2], 0) ** 2 + max(t.rect[1] - c.rect[3], c.rect[1] - t.rect[3], 0) ** 2
+        lanes: dict[int, list[Control]] = {}             # the words that begin at the same distance from the left
+        for t in sorted(_around(texts, name, same), key=lambda t: t.rect[0]):
+            if strays and min(far(t, c) for c in strays) < min(far(t, c) for c in column):
+                continue
+            lane = next((x for x in lanes if abs(x - t.rect[0]) <= 3), t.rect[0])
+            lanes.setdefault(lane, []).append(t)
+        found: dict[int, list[Control]] = {c.id: [] for c in column}
+        told: list[tuple[bool, list[Control], dict[int, int]]] = []
+        for lane in lanes.values():
+            lane.sort(key=lambda t: t.center[1])
+            owner: dict[int, int] = {}                   # first the lines that stand right beside a button
+            for k, t in enumerate(lane):
+                shared, i = max((min(t.rect[3], c.rect[3]) - max(t.rect[1], c.rect[1]), i) for i, c in enumerate(column))
+                if shared * 2 >= min(t.rect[3] - t.rect[1], column[i].rect[3] - column[i].rect[1]):
+                    owner[k] = i
+            gaps, over, under = [], 0, 0
+            for i, (a, b) in enumerate(zip(column, column[1:])):        # then those between two buttons
+                between = [k for k, t in enumerate(lane) if k not in owner and a.center[1] < t.center[1] <= b.center[1]]
+                beside_a, beside_b = [lane[k] for k in owner if owner[k] == i], [lane[k] for k in owner if owner[k] == i + 1]
+                before = [t for t in lane if t.center[1] <= a.center[1]]
+                after = [t for t in lane if t.center[1] > b.center[1]]
+                top = max([t.rect[3] for t in beside_a or before[-1:]] + [a.rect[3]])
+                end = min([t.rect[1] for t in beside_b or after[:1]] + [b.rect[1]])
+                between = [k for k in between if not any(j < k and owner[j] == i + 1 or j > k and owner[j] == i for j in owner)]
+                if not between and not (beside_a and beside_b):
+                    continue
+                cut, gap = _split([lane[k] for k in between], top, end)
+                gaps.append(gap)
+                over, under = max(over, len(between) - cut), max(under, cut)
+                owner.update({k: i if n < cut else i + 1 for n, k in enumerate(between)})
+            if gaps:                                     # the first and the last one have a neighbour on one side only
+                for edge, most, step in ((0, over, -1), (len(column) - 1, under, 1)):
+                    mine = [k for k in owner if owner[k] == edge]
+                    k = (min(mine) if step < 0 else max(mine)) + step if mine else next(
+                        (k for k in (reversed(range(len(lane))) if step < 0 else range(len(lane))) if k not in owner and (lane[k].center[1] - column[edge].center[1]) * step > 0), -1)
+                    last = lane[k - step] if mine else column[edge]
+                    while most > 0 and 0 <= k < len(lane) and k not in owner:
+                        gap = last.rect[1] - lane[k].rect[3] if step < 0 else lane[k].rect[1] - last.rect[3]
+                        if gap >= 0.9 * min(gaps):
+                            break
+                        owner[k], last, k, most = edge, lane[k], k + step, most - 1
+            # The lines of this list keep their distance to the buttons. Those of another list beside it do not.
+            away = Counter(off for i in range(len(column)) for off in {round((lane[k].center[1] - column[i].center[1]) / 4) for k in owner if owner[k] == i})
+            told.append((any(n + away[off + 1] >= 0.75 * len(column) for off, n in away.items()), lane, owner))
+        any_steady = any(steady for steady, _, _ in told)
+        for steady, lane, owner in told:
+            if any_steady and not steady and len(lane) > 2:
+                continue
+            for k, i in owner.items():
+                found[column[i].id].append(lane[k])
+        for id_, words in found.items():
+            if words:
+                out[id_] = sorted(words, key=lambda t: (t.center[1] // 8, t.rect[0]))
+    return out
+
+
+def labels(controls: list[Control]) -> dict[int, str]:
+    """What tells several buttons apart that look the same: {id: "Oat milk"} for one of nine "Add to cart"."""
+    texts = [c for c in controls if c.name and len(c.name) < 200 and c.role in _WORDS][:400]
     out: dict[int, str] = {}
-    for (_, name), same in groups.items():
-        if not 1 < len(same) <= 80:
+    in_rows = rows(controls)
+    for (_, name), same in _alike(controls).items():
+        often = Counter(t.name for c in same for t in in_rows.get(c.id, ()))
+        taken = {id(t) for c in same for t in in_rows.get(c.id, ())}
+        for c in same:
+            words = in_rows.get(c.id, [])                # a name says more than "Active", which every row has, or a time
+            best = sorted(range(len(words)), key=lambda k: (often[words[k].name] > 1, len(re.findall(r"[^\W\d_]", words[k].name)) < 3, k))[:2]
+            if best:
+                out[c.id] = " ".join(dict.fromkeys(" ".join(words[k].name for k in sorted(best)).split("\n")))[:80]
+        same = [c for c in same if c.id not in out]
+        if not same:
             continue
         near: dict[int, list] = {}
-        for order, t in enumerate(texts):
-            if t.name == name or any(c.rect[0] >= t.rect[0] and c.rect[1] >= t.rect[1] and c.rect[2] <= t.rect[2] and c.rect[3] <= t.rect[3] for c in same):
-                continue                     # its own caption, or something around it
+        for order, t in enumerate(_around(texts, name, same)):
+            if id(t) in taken:
+                continue
             gap = lambda c: max(t.rect[0] - c.rect[2], c.rect[0] - t.rect[2], 0) ** 2 + max(t.rect[1] - c.rect[3], c.rect[1] - t.rect[3], 0) ** 2
             closest = min(same, key=gap)
             near.setdefault(closest.id, []).append((gap(closest), order, t.name))
@@ -129,6 +236,30 @@ def labels(controls: list[Control]) -> dict[int, str]:
             words = [w for _, w in sorted((order, w) for _, order, w in sorted(found)[:2])]
             out[id_] = " ".join(dict.fromkeys(" ".join(words).split("\n")))[:80]
     return out
+
+
+def row_of(scene: Scene, control: Control) -> list[Control]:
+    """The words of the row that this control stands in: a button that is one of several that look the same, or one of the words beside it."""
+    if "_rows" not in scene.__dict__:
+        found = scene.__dict__["_rows"] = rows(scene.controls)
+        for words in list(found.values()):
+            for word in words:
+                found.setdefault(word.id, words)
+    return scene.__dict__["_rows"].get(control.id, [])
+
+
+def next_to(scene: Scene, control: Control, gap: int = 60) -> list[Control]:
+    """The words on the line of a button, close to its left or right, nearest first. Often they say what the button works on."""
+    l, t, r, b = control.rect
+    found = []
+    for c in scene.controls:
+        if c is control or not c.name or len(c.name) > 200 or c.role not in _WORDS:
+            continue
+        away = max(c.rect[0] - r, l - c.rect[2])
+        shared = min(b, c.rect[3]) - max(t, c.rect[1])
+        if 0 <= away <= gap and shared * 2 >= min(c.rect[3] - c.rect[1], b - t) > 0:
+            found.append((away, c.id, c))
+    return [c for *_, c in sorted(found, key=lambda x: x[:2])]
 
 
 # --- reader process ---------------------------------------------------------------------------

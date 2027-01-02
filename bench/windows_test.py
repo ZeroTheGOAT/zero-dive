@@ -9,8 +9,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from accuracy import wait_for_idle  # noqa: E402
-from skydive_tasks import BROWSER  # noqa: E402
+from accuracy import BROWSER, wait_for_idle  # noqa: E402
 from zerodive import win32  # noqa: E402
 from zerodive.eyes import Eyes  # noqa: E402
 from zerodive.hands import Hands  # noqa: E402

@@ -80,6 +80,7 @@ class Action:
     then: Action | None = None           # when ...: what is done at that moment
     verify: Action | None = None         # an observation required after this step
     cases: tuple[Action, ...] = ()       # independent, one-shot conditions in a bounded local plan
+    until: Action | None = None          # click ... until: what the screen has to say before the pressing ends
 
 
 def place_named(words: str) -> str:
@@ -188,6 +189,22 @@ def _when(rest: str, raw: str) -> Action:
 
 
 _QUOTED = r'"(?:[^"\\]|\\.)*"'
+_UNTIL = re.compile(rf'(?P<what>(?:[^"]|{_QUOTED})*?)\s+(?:until|till)\s+(?P<check>.+?)(?:(?<=")\s+(?:at most\s+)?(?P<most>\d{{1,3}})(?:\s*(?:x|times))?)?', re.I)
+MOST_PRESSES = 60
+
+
+def _until(m: re.Match, raw: str) -> Action:
+    """click #8 until "Page 12" | click "More" until #7 = "5" 40"""
+    once = parse("click " + m["what"])
+    check = re.sub(r"(=|\bcontains)\s*([^\s\"=][^\"=]*)$", r'\1 "\2"', m["check"].strip(), flags=re.I)        # #7 = 5
+    try:
+        check = parse("expect " + check)
+    except BadLine:
+        check = None
+    if (not once or once.more or not once.target or once.target.point or once.target.role in ("seen", "taskbar", "dot") or not check
+            or check.words[0] not in ("text", "value", "contains", "beside") or not check.text.strip()):
+        raise BadLine('click ... until needs one control of the list and what the screen says in the end, such as click #8 until "Page 12" or click #8 until #7 = "5"')
+    return replace(once, until=check, amount=min(int(m["most"] or 0), MOST_PRESSES), raw=raw)
 _PLAN_TARGET = rf'(?:#\d+|{_QUOTED})(?:\s+by\s+{_QUOTED})?'
 _VERIFY = re.compile(rf'(?:{_QUOTED}(?:\s+by\s+{_QUOTED})?|{_PLAN_TARGET}\s*=\s*{_QUOTED})', re.I)
 _PLAN_INPUT = re.compile(rf'(?:click\s+{_PLAN_TARGET}|type\s+{_PLAN_TARGET}\s+{_QUOTED})', re.I)
@@ -362,6 +379,10 @@ _TYPED = re.compile(r'''^(type\s+#\d+\s+"(?:[^"\\]|\\.)*")\s*\(#\d+ was \w+ "([^
 _REMARK = re.compile(r"""^((?:click|doubleclick|rightclick|when)\b.*?(?:\#\d+|"))(\s*\(\s*(?:\#\d+\b|").*|\s+->\s.*)$""", re.I)
 
 
+# The line of its own words, which a model sometimes joins to the answer with a written \n: show "12 files"\n# The folder has 12 files.
+_OWN_WORDS = re.compile(r'''("(?:[^"\\]|\\.)*")\s*\\n\s*#\s.*$''')
+
+
 def remark(line: str) -> tuple[str, tuple[str, ...]]:
     """A step without the remark behind it, and the names in the remark."""
     if re.match(r"when\s+all\b", line.strip(), re.I):
@@ -402,10 +423,14 @@ def parse(line: str) -> Action | None:
     # Spoken answers can include informal nested quotes. For executable
     # commands an unmatched quote must never turn a fragment into a target.
     if verb in ("show", "say", "done"):
+        if m := _OWN_WORDS.match(rest.strip()):
+            rest = m[1]
         words = _unescape(rest.strip().removeprefix('"').removesuffix('"'))
         if verb != "done" and not words:
             raise BadLine(f"{verb} needs text")
         return Action(verb, text=words, raw=raw)
+    if verb == "click" and (m := _UNTIL.fullmatch(rest.strip())):
+        return _until(m, raw)
     tokens = _tokens(rest)
     if verb in ("open", "focus", "close", "minimize", "maximize") and tokens and tokens[0][0] == "str" and len(tokens) > 1:
         raise BadLine(f"unexpected text after the {verb} target. Use one command per line")

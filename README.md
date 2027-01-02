@@ -7,7 +7,6 @@
   <img src="https://img.shields.io/badge/macOS-new-000000?logo=apple&logoColor=white" alt="macOS, new">
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13">
   <img src="https://img.shields.io/badge/unit_tests-1697%2F1697-2ea44f" alt="1697 of 1697 unit tests pass">
-  <img src="https://img.shields.io/badge/OpenDive_tasks-56%2F56-2ea44f" alt="56 of 56 OpenDive tasks in the latest run">
 </p>
 
 <p align="center"><a href="#quick-start">Quick start</a> · <a href="#what-you-can-say">What you can say</a> · <a href="#test-results">Test results</a> · <a href="#how-it-works">How it works</a> · <a href="#safety-and-privacy">Safety</a> · <a href="docs/guide.md">Full guide</a></p>
@@ -18,7 +17,7 @@
 
 ZeroDive is an open-source alternative to [OpenAI Skydive](https://openai.com/blog/meet-skydive) for Windows and macOS. A small bar listens, clicks and types with your real mouse and keyboard, checks every step, and draws on the screen to point things out. It runs on the AI model you choose, including cheap, fast ones.
 
-**We believe it is the closest thing to a real Skydive built as open source so far.** You talk, it acts in the apps you already have open, you can interrupt or correct it at any moment, and it does not say "done" without checking. That is our opinion, not a ranking: we have not run every project side by side. The [test results](#test-results) are there so you can judge.
+You talk, it acts in the apps you already have open, and you can interrupt or correct it at any moment. It checks the result before it says "done".
 
 ## See it
 
@@ -93,114 +92,11 @@ Toggle the microphone with `Ctrl+Alt+G` on Windows or `Control+Option+G` on Mac.
 
 ## Test results
 
-### ZeroDive vs OpenDive on Windows
-
-**ZeroDive passed 56 of 56 tasks. OpenDive passed 49 of 56.** OpenDive finished faster on 36 of the 49 tasks both passed.
-
-On 26 December 2026, we ran both assistants on the same Windows PC with **the same model and API provider**. Both used DeepSeek V4.1 Flash 1214 (`deepseek/deepseek-v4.1-flash-1214`) through OpenRouter, with the same API key, reasoning disabled and identical provider preferences. Fallbacks were enabled, so the backend could vary by request.
-
-| Result | ZeroDive | OpenDive 1.11.6 |
-|---|---:|---:|
-| Standard tasks passed | 50/50 | 45/50 |
-| Challenges passed | 6/6 | 4/6 |
-| **Total passed** | **56/56 (100%)** | **49/56 (87.5%)** |
-| Median time on the 49 tasks both passed | 4.725 s | 4.351 s |
-| Faster on those 49 tasks | 13 | 36 |
-
-Each assistant had one warm-up and one scored attempt per task, with a 60-second limit. A pass required the correct actions and a fresh confirmation code. All seven OpenDive misses came on the final selection.
-
-ZeroDive used Chrome, Windows control names and real mouse and keyboard input. OpenDive used screenshots, button labels and coordinate clicks in an isolated Electron window. ZeroDive read the window once before timing began. OpenDive timed the first screenshot too. These synthetic tasks helped us tune ZeroDive, so results on new tasks may differ.
-
-[Benchmark methods](docs/benchmarks.md#zerodive-vs-opendive-on-windows) · [Results (CSV)](docs/results/2026-12-26/windows-comparison.csv) · [Interactive report (download and open in a browser)](docs/results/2026-12-26/windows-comparison.html)
-
-<details>
-<summary>All 56 tasks and times in milliseconds</summary>
-
-Tasks 51–56 are the challenges. Failed attempts show the time until the wrong selection and are excluded from the median above.
-
-| ID | Task | ZeroDive (ms) | OpenDive (ms) |
-|---:|---|---:|---:|
-| 1 | In Inbox, select the message named Invoice Q4, then choose Move to archive | 3399 | 5909 |
-| 2 | In Calendar, select the event named Design sync, then choose Join later | 5666 | 4943 |
-| 3 | In Files, select the folder named Sketches, then choose Compress | 4966 | 3384 (wrong target) |
-| 4 | In Music, select the album named Keys, then choose Queue | 5233 | 4557 |
-| 5 | In Projects, select the ticket named Audit links, then choose Start work | 2951 | 4670 |
-| 6 | In Expenses, select the expense named Taxi, then choose Add to report | 6772 | 4748 |
-| 7 | In Editor, select the document named Roadmap, then choose Open preview | 4725 | 4311 |
-| 8 | In Calls, select the contact named Sasha, then choose Mute notifications | 4293 | 4179 |
-| 9 | In Photos, select the collection named Prague, then choose Add to library | 5755 | 4541 |
-| 10 | In Browser, select the tab named Reference, then choose Bookmark | 4719 | 4405 |
-| 11 | In Inbox, select the message named Team notes, then choose Mark read | 4824 | 4720 |
-| 12 | In Calendar, select the event named Retrospective, then choose Set reminder | 2905 | 4137 |
-| 13 | In Files, select the folder named Contracts, then choose Add to favorites | 4080 | 4563 |
-| 14 | In Music, select the album named First light, then choose Play next | 5584 | 4575 |
-| 15 | In Projects, select the ticket named Refresh icons, then choose Assign to me | 4658 | 4653 |
-| 16 | In Expenses, select the expense named Train, then choose Mark reimbursed | 4641 | 4274 |
-| 17 | In Editor, select the document named Newsletter, then choose Export PDF | 3514 | 2532 (wrong target) |
-| 18 | In Calls, select the contact named Alex, then choose Favorite | 5384 | 4240 |
-| 19 | In Photos, select the collection named Lisbon, then choose Sort by date | 4658 | 4685 |
-| 20 | In Browser, select the tab named Maps, then choose Duplicate | 5710 | 4129 |
-| 21 | In Inbox, select the message named Travel receipts, then choose Flag | 2726 | 4919 |
-| 22 | In Calendar, select the event named Planning, then choose Mark tentative | 4331 | 4061 |
-| 23 | In Files, select the folder named Receipts, then choose Pin | 4247 | 4075 |
-| 24 | In Music, select the album named New tides, then choose Like | 5171 | 3377 (wrong target) |
-| 25 | In Projects, select the ticket named Fix scrolling, then choose Move to review | 4916 | 4760 |
-| 26 | In Expenses, select the expense named Hotel, then choose Attach receipt | 5218 | 4057 |
-| 27 | In Editor, select the document named Campaign, then choose Save a copy | 5171 | 4270 |
-| 28 | In Calls, select the contact named Luca, then choose Mark available | 3185 | 3122 (wrong target) |
-| 29 | In Photos, select the collection named London, then choose Create slideshow | 3187 | 3851 |
-| 30 | In Browser, select the tab named Research, then choose Pin tab | 4445 | 4030 |
-| 31 | In Inbox, select the message named Budget draft, then choose Move to archive | 5291 | 4696 |
-| 32 | In Calendar, select the event named Sprint review, then choose Join later | 5507 | 4511 |
-| 33 | In Files, select the folder named Photos, then choose Compress | 4634 | 3855 |
-| 34 | In Music, select the album named Horizon, then choose Queue | 4572 | 3791 |
-| 35 | In Projects, select the ticket named Review copy, then choose Start work | 3275 | 4525 |
-| 36 | In Expenses, select the expense named Parking, then choose Add to report | 4591 | 4205 |
-| 37 | In Editor, select the document named Proposal, then choose Open preview | 2919 | 3738 |
-| 38 | In Calls, select the contact named Sam, then choose Mute notifications | 4836 | 3149 (wrong target) |
-| 39 | In Photos, select the collection named New York, then choose Add to library | 4801 | 4132 |
-| 40 | In Browser, select the tab named Shopping, then choose Bookmark | 3436 | 3871 |
-| 41 | In Inbox, select the message named Flight update, then choose Mark read | 5238 | 3825 |
-| 42 | In Calendar, select the event named Partner call, then choose Set reminder | 5070 | 4953 |
-| 43 | In Files, select the folder named Prototypes, then choose Add to favorites | 4908 | 3782 |
-| 44 | In Music, select the album named Night signals, then choose Play next | 5363 | 4295 |
-| 45 | In Projects, select the ticket named Test audio, then choose Assign to me | 4681 | 4486 |
-| 46 | In Expenses, select the expense named Lunch, then choose Mark reimbursed | 3298 | 4194 |
-| 47 | In Editor, select the document named Outline, then choose Export PDF | 5614 | 4182 |
-| 48 | In Calls, select the contact named Robin, then choose Favorite | 7007 | 4351 |
-| 49 | In Photos, select the collection named Berlin, then choose Sort by date | 4995 | 3576 |
-| 50 | In Browser, select the tab named Bookings, then choose Duplicate | 4276 | 4625 |
-| 51 | Open Receipts, enter 42 in the amount field, then review the draft | 7317 | 5812 |
-| 52 | Choose a rectangle, connect it to Output and select Preview | 5640 | 4361 (wrong target) |
-| 53 | Select Design sync, switch to Notes and open Agenda | 6738 | 5212 |
-| 54 | Open Proposals and pin the Budget document after it loads | 6121 | 4315 (wrong target) |
-| 55 | Find Release and mark it ready even if the list reorders | 4031 | 5563 |
-| 56 | Open the Travel draft, enter Paris as the destination and choose Preview | 7668 | 5438 |
-
-</details>
-
-### SwoopDive's random test
-
-[SwoopDive](https://github.com/faysaliteng/swoopdive) publishes a test of 30 small web pages drawn at random, and an older ZeroDive did badly on it. We ran the same pages with DeepSeek V4.1 Flash 1214, before and after our fixes.
-
-| Version | Solved | Time on the pages | Wrong clicks | Starts |
-|---|---:|---:|---:|---:|
-| ZeroDive before | 22/30 | 774 s | 173 | 5 |
-| **ZeroDive now, the same draw** | **30/30** | **171 s** | **3** | **1** |
-| **ZeroDive now, a new draw** | **30/30** | **232 s** | **3** | **1** |
-| SwoopDive, from its README | 29/30 | 476 s | 35 | 1 |
-
-A run cost about $0.02. We used pages of this kind to find and fix mistakes, as SwoopDive's author also did, so expect less on other tasks. SwoopDive's result comes from another PC, another draw and Edge; we did not run SwoopDive. [All runs, including one that failed](docs/benchmarks.md#swoopdives-random-test)
-
-### Other test results
-
 We measured the desktop tasks below on one Windows PC on 24 December 2026 and reran the unit tests on 31 December. The [Mac test runs](https://github.com/ZeroTheGOAT/zero-dive/actions/workflows/mac.yml) cover installation, real apps, keyboard shortcuts and the ZeroDive bar on Apple silicon and Intel.
 
 | Test | Result |
 |---|---|
 | Unit tests on Windows | 1697/1697, including [instruction handling](tests/test_instructions.py) and [live speech](tests/test_early.py) |
-| Earlier runs on [OpenDive](https://github.com/elreco/opendive)'s desktop tasks | 55/56, then 56/56 with a median of 4.8 s |
-| [Opensky](https://github.com/saadkamal/opensky/blob/main/docs/desktop-benchmarks.md)'s 23 everyday tasks, real model | 17/22, then after fixes 20/23 and 19/23 |
 | Clicking 100 web buttons by name | 100/100 |
 | Typing into 20 fields, with Hindi, Japanese and emoji | 20/20 |
 | Giving way when someone takes the mouse | 14/14 |
@@ -208,7 +104,7 @@ We measured the desktop tasks below on one Windows PC on 24 December 2026 and re
 | Drawing on a picture, real model | 7/7 |
 | Whole voice path, synthetic Indian voices | 86/96 sentences exact |
 
-The OpenDive and Opensky tasks were also used to find and fix mistakes in ZeroDive, so expect a little less on new ones. ZeroDive has not been run on OSWorld, the test OpenAI uses for Skydive. [All results, how they were measured, and how to run them](docs/benchmarks.md).
+[All results, how they were measured, and how to run them](docs/benchmarks.md).
 
 ## How it works
 
@@ -220,9 +116,9 @@ You can also give a time limit such as “finish within 30 seconds”. For longe
 
 To keep notes and progress across restarts, start a [named workflow](docs/workflows.md). Type `/remember trip destination = Kyoto`, then `/work trip Check the itinerary for my saved destination`. After an interruption, `/resume trip` checks for uncertain inputs before continuing. Named workflows are stored locally in an unencrypted database. Use `/forget trip` to remove one.
 
-When ZeroDive needs a screenshot, it prepares a smaller copy for chat history in the background while the model works. For tasks with frequent visual changes, set `ZERODIVE_ADAPTIVE_FPS=1` in `.env` and restart ZeroDive. In this experimental mode the model chooses one desktop command per observation, except for known steps such as the keys of a calculator or the fields of a form, which run in one go while their controls stay where they are. It sees a fresh frame after input, even when the app looks unchanged. Extra model calls can increase latency and cost. [How adaptive vision works](docs/vision-latency.md).
+When ZeroDive needs a screenshot, it prepares a smaller copy for chat history in the background while the model works. For tasks with frequent visual changes, set `ZERODIVE_ADAPTIVE_FPS=1` in `.env` and restart ZeroDive. In this experimental mode the model chooses one desktop command per observation, except for known steps such as the keys of a calculator or the fields of a form, which run in one go while their controls stay where they are, and a way it knows through menus and settings, where each step waits for the control with that exact name. It sees a fresh frame after input, even when the app looks unchanged. Extra model calls can increase latency and cost. [How adaptive vision works](docs/vision-latency.md).
 
-Set `ZERODIVE_IDLE_FPS=1` in `.env` to sample the foreground window locally while ZeroDive is open, including between requests. It targets 3 FPS and keeps the latest thumbnail in memory and checks for changes. It sends no idle frames to the model. Visual questions use a fresh screenshot. Closing ZeroDive stops sampling. This option requires a vision model and respects `ZERODIVE_VISION=never`.
+Set `ZERODIVE_IDLE_FPS=1` in `.env` to sample the foreground window locally while ZeroDive is open, including between requests. It targets 3 FPS, or 9 while a task watches or waits for the model, keeps the latest thumbnail in memory and checks for changes. It sends no idle frames to the model. Visual questions use a fresh screenshot. Closing ZeroDive stops sampling. This option requires a vision model and respects `ZERODIVE_VISION=never`.
 
 1. ZeroDive reads the names and positions of buttons and fields through Windows UI Automation or macOS Accessibility. It sends these details to the model as text. It can also send a screenshot when the app reports nothing, steps keep failing, the model asks to look, or you repeat a request or report a mistake. The next request starts with text again. Set `ZERODIVE_VISION=always` in `.env` to send a screenshot at every step.
 2. The model sees your current request separately from earlier tasks, screen text and recent action results. It can stream several commands in one reply.
@@ -241,7 +137,7 @@ Set `ZERODIVE_IDLE_FPS=1` in `.env` to sample the foreground window locally whil
 
 ## Limits
 
-- ZeroDive supports Windows and macOS. The Windows benchmarks used a single display. Multi-monitor setups are unverified.
+- ZeroDive supports Windows and macOS. The Windows tests used a single display. Multi-monitor setups are unverified.
 - It reacts quickly only to what it has a built-in skill for, such as catching coloured shapes. For everything else that moves, each look and decision takes 1 to 2 seconds. Aim trainers (Aim Lab, KovaaK's) have a local player for shooting and tracking coloured targets, on Windows only. It played eight trainings in Aim Lab itself, failed Lightningtrack (no hits) and is untested in KovaaK's; it shoots every target it sees, so trainings about sounds, memory or sparing some targets are not covered. It refuses every other first-person game. Rhythm games with closing rings (osu!) or falling notes (osu!mania, piano tiles) use a local player. Direct play requests on recognized web osu! standard tabs can start it before the first model reply. Ring detection was tested in [a practice game](bench/rhythm_game.py) and on recorded gameplay. Slow capture and short lead-ins can still cause misses. osu!catch and osu!taiko are unsupported. Play offline and signed out, because osu! bans bots.
 - Voice is English only, and has not been tested with real people, accents or a noisy room.
 - On Windows, it can open, close and minimize programs that run as administrator, but not click or type inside them. On macOS, it needs [Accessibility and Screen Recording permissions](docs/mac.md#2-allow-it-to-help-you).
@@ -256,7 +152,7 @@ Bug reports and pull requests are welcome. The most useful reports say what you 
 .venv\Scripts\python -m pytest -q tests
 ```
 
-The tests in `bench/` use the real mouse and keyboard; see [how to run them](docs/benchmarks.md). [DESIGN.md](DESIGN.md) has the research behind ZeroDive.
+The tests in `bench/` use the real mouse and keyboard; see [how to run them](docs/benchmarks.md).
 
 ## License
 

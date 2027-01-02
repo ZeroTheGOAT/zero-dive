@@ -9,28 +9,31 @@ import sqlite3
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
+from collections import Counter
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from .aim import requested as aim_requested, roams, strays, trainer
-from .eyes import ACTIONABLE, Eyes, Scene, hides, labels, shrink, tells_nothing, words_of
+from .eyes import ACTIONABLE, Eyes, Scene, hides, labels, row_of, next_to, shrink, tells_nothing, words_of
 from .hands import Hands, Stopped
+from .kept import Kept
 from .instructions import Instructions, POLITE as _POLITE
 from .live import LiveVision, different, sample
 from .observation import deadline_for
 from .recall import Recall
 from .workflows import COMMAND, WorkflowError, Workflows
+from .longrun import ROOM, digest, open_question
 from .allow import Allowed
 from .models import CONFIG, COORDS, ROOT, TITLES, IncompleteReply, Model, ModelError, lines
 from .result import Miss, Result
-from .runner import ITSELF, RISKY, Denied, Runner, View, _countless, _timeless
+from .runner import ITSELF, RISKY, Denied, Runner, View, _countless, _entry, _timeless
 from .second import Second
 from .script import Action, BadLine, Target, parse, place_named, remark, whole
 from .system import MAC, desktop
 from .pointing import is_small, points, under
 from .quick import GUIDE as QUICK_GUIDE
 from .voice import means_stop, plain, unfinished
-from . import benchmark, brief, ground, webosu
+from . import ahead, benchmark, brief, ground, heed, webosu
 
 OBSERVE_INTERVAL = 0.25
 
@@ -41,6 +44,7 @@ open "app name, web address or file path"      also Steam's own pages: open "ste
 focus "window title"  brings an open or minimized window to the front
 close "window title"  closes a window; without a name, the one in front. Also: minimize "title", minimize all, maximize "title"
 click #12            a control from the list
+click #8 until "Page 12"   the same button as often as it takes: this PC presses it, reads the screen after every press and stops at these words, much quicker than one click for each of your replies. Also until #7 = "5", or until "3" by "Guests". For a pager, a plus or minus, the arrow of a calendar or a picture show. At most 24 times; until "Page 50" 60 allows more
 click "Save"         a control by its exact visible name; also works for one that will only appear after an earlier line
 click taskbar "Brave"   a button on the taskbar, which comes up by itself when it is hidden
 close tab "title"    closes a tab of the window in front; close tab alone closes the current one
@@ -160,6 +164,7 @@ Rules:
 - What can change while you work, such as a price, a status or who is next in a list, is read again where the program shows it now, right before the step that depends on it. An older message about it may be out of date.
 - Words that announce something ("starting soon", "I'll send it") are not the event. What is so on the first screen already is not it either: remember how things stand then, and work on what changes after that.
 - For an amount in total, count what is there already, such as what is in the cart.
+- "The host", "who is on duty" or "the current version" means the one at the moment you act. That changes: look up who or what it is now, where the program keeps it. An older request or message may have gone to someone else.
 - The list has every control that can be seen. When the button you need is not on it and nothing goes on further down, do not scroll for it. Look in the entry itself, in its menu or in another view.
 - Ask nothing that the request says will be shown, confirmed or sent: look for it on the screen, and when it is not there yet, wait for it.
 - When a program refuses what you typed, read its answer and look up in its help, examples or list of commands how it must be written: open it, read all of it with read or by scrolling to its end, and only then close it. Never send the same words again in the hope that they work now.
@@ -230,8 +235,10 @@ LIVE_SYSTEM = _INSTRUCTIONS.replace(_ONLY_ACTIONS, _WORDS_AFTER).format(
 - When a step has to come within a few seconds, when a number has to be compared, or when several things must be right at the same moment, use quick for it: a reply of yours would come too late. When the request covers a stretch of time, stay until it is over, and look whether what you did still holds.
 - Check the current state again before committing. Every answer of yours takes seconds: when the trigger is a word or a number on the list, let when do the final step in time. When it is only seen in a picture or a video, watch with wait. While you wait, click nothing that does not help.
 - Use wait while watching an event. Use a named wait only when you know exactly which text will appear. A countdown can be a deadline for action. Do not wait for it to finish in that case.""",
-    step_rules="""- Choose one desktop action per observation. After input you automatically receive the next screen. Only the first input command will run, except a local game command attached to its start click, and except these known steps:
+    step_rules="""- Choose one desktop action per observation. After input you automatically receive the next screen. Only the first input command will run, except a local game command attached to its start click, and except known steps of these two kinds, which save a whole round each:
 - The keys of a calculator or keypad, the fields of a form, several boxes to tick: when all the controls you need are on the list now and will stay where they are, write all these steps at once, one line each, by their numbers. For 12 + 3 on a calculator that is a line for 1, a line for 2, one for plus, one for 3 and one for equals. They run one after another as long as each of them works and nothing new comes up. Then you receive the new screen, so write nothing behind them. Never do this when a step depends on what the one before it brings.
+- A way you know for sure: an entry in a menu, a page of the settings, a tab, a field that the step before brings up. Write those steps behind it at once, in order, by the exact and whole name that will be on the control, not by a number: press ctrl+, then click "Appearance", then set "Compact mode" on. Each one waits until its control is there and runs only when exactly one has that name. Otherwise it and the rest are dropped and you look again, so nothing wrong is done. Use set for a switch or a tick box, because you cannot see yet how it stands. What sends, saves, deletes, moves on or answers a question is never done this way: it waits for your look. Do not guess names, and do not write ahead when you have to read or compare something first.
+- The same button several times, such as an arrow to a later month or a plus: one line with click ... until and the words or the value that will be there in the end. What is on that page can follow by its exact name.
 - Continue immediately when the expected result appears. If the app has not reacted yet, use wait. Allow at least one second after input before considering a retry unless there is a clear error. Never repeat a possible submission without checking its status.""",
     check_rules="""- An accepted input only tells you what you attempted. Verify the requested outcome for the correct item, including every constraint. A label, a changed clock or another item changing cannot establish success.
 - If the evidence is missing, inspect the relevant state. Use done only for a verified result or an honest description of what remains unverified.""")
@@ -443,8 +450,12 @@ def wants_answer(task: str) -> bool:
     parts = re.split(r"[.,;:?!]+\s+|\s+(?:and|then|also)\s+", bare)
     if len(parts) == 1 and simple_command(text):
         return False
-    if any(_QUESTION.match(_POLITE.sub("", part).replace("'", "")) for part in parts):
-        return True
+    for n, part in enumerate(parts):
+        part = _POLITE.sub("", part).replace("'", "")
+        # "When the soup is ready, serve it" names a moment. "When is it ready" and "When it opens?" ask.
+        names_moment = n + 1 < len(parts) and re.match(r"(?:when|where)\b(?! (?:is|are|was|were|am|do|does|did|will|would|can|could|should|shall|has|have|had|may|might|must)\b)", part, re.I)
+        if _QUESTION.match(part) and not names_moment:
+            return True
     return text.endswith("?") and not re.search(r"\b(?:can|could|would|will) you\b", text, re.I)
 
 
@@ -583,6 +594,8 @@ _HANDS_BACK = re.compile(r"\b(?:tell me|let me know|say the word|just say|give m
 
 
 _OFTEN = re.compile(r"\b(?:times|twice|thrice|keep (?:on\b|at it|it up|\w+ing\b)|until|till|repeat(?:edly)?|spam|mash|(?:again and|over and) (?:again|over)|as (?:fast|often|many))\b|\b\d+ ?x\b", re.I)
+_ADMITS = re.compile(r"\b(?:unable|could(?: not|n['\u2019]t)|cannot|can['\u2019]t|failed|did(?: not|n['\u2019]t)|unsaved|asks|asking|waiting|still open|left open)\b", re.I)
+_QUIET = re.compile(r"\b(?:save|copy|apply|like|refresh|sync)\b", re.I)       # these often work without a trace
 _UNSEEN = re.compile(r"volume|brightness|mute|media", re.I)      # keys that work without a trace in the window
 KEYED = {"click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "hold", "set", "select", "when", "hover", "quick"}      # these reach a window by mouse or keyboard
 _CONDITION = re.compile(r"\b(?:when|whenever|once|as soon as|until|unless|if|after)\b", re.I)
@@ -590,7 +603,13 @@ _CONDITION = re.compile(r"\b(?:when|whenever|once|as soon as|until|unless|if|aft
 # "Cancel" alone closes a dialog, "Cancel booking" does not
 _FOR_GOOD = re.compile(r"(?:yes,?\s+)?(?:cancel|delete|remove|void|refund|withdraw|decline|reject|terminate)\s+(?!changes|edit|and\s+(?:close|return))\w|"
                        r"(?:confirm|submit|pay|send|place\s+order|buy\s+now)\b", re.I)
+# Alone in a dialog this is harmless. In the row of an entry it is what becomes of the entry
+LOOKS_FOR = 10.0        # seconds to watch for an entry before another one with nearly its name may be meant
+_DROPS = re.compile(r"(?:cancel|remove|delete|stop|end|clear|drop|reject|decline)\b", re.I)
 _NO_MOMENT = re.compile(r"^(?:once (?:more|again)\b|(?:after|until|unless|once|when) (?:that|this|it'?s done|you(?:'re| are) (?:done|finished))\b\W*(?:$|[,.])|(?:if|when|whenever) (?:you (?:can|could|want|like)|possible|needed|necessary)\b)", re.I)
+# "If that is gone, take the next one" says what to do instead. It is no moment to wait for
+_FALLBACK = re.compile(r"if (?:not\b|(?:[\w'\u2019]+ ){1,6}?(?:gone|taken|sold out|full|booked(?: out)?|occupied|unavailable|missing|not (?:available|there|free|possible|offered)|can(?:not|['\u2019]t))\b|"
+                       r"(?:there (?:is|are) no|none|nothing)\b)[^.;!?\n]{0,40}?,? (?:then )?(?:take|use|pick|choose|try|book|get|go (?:for|with)|order|reserve|add|invite)\b", re.I)
 # A request that is not over with one step
 _LASTS = re.compile(r"\b(?:whenever|(?:each|every|any) ?time|keep (?:an eye|watching|checking|track|it|them)|until|as long as|throughout|for the (?:next|rest of)|stays?|remains?)\b[^.;!?\n]{0,60}", re.I)
 _GAME = re.compile(r"\b(?:play|game|quiz|puzzle|level|round|solve|guess|win|train(?:ing|er)?|test|score|globe|map)\b", re.I)      # there the same step comes again and again
@@ -748,6 +767,10 @@ class Shot:
     taken: float
 
 
+class Overtaken(Exception):
+    """Another window came to the front before the model said a word. Its reply would be about a screen that is gone."""
+
+
 class Reworded(Exception):
     """The exact words are there, and they are not the draft that the model is reading."""
 
@@ -785,23 +808,49 @@ class Circles:
     A step that changes the screen may be right again after a new start, such as the first digit after the calculator was cleared, so it gets more tries."""
 
     TWICE, OFTEN = 2, 4                                  # so often without any change; with one
+    ROUNDS = 3                                           # so often round the same 2 to 4 screens, and the next round is held back
+    NEAR = 12                                            # two clicks this close together are the same guess
     STEPS = KEYED | {"open", "focus", "close", "minimize", "maximize"}
 
     def __init__(self):
         self.led: dict[tuple, dict[tuple, int]] = {}      # (screen, step): the screens it led to, and how often
         self.last: tuple | None = None
         self.held = 0                                    # steps that were held back
+        self.path: list[tuple] = []                      # (screen, action) of the last replies, as long as each of them could be judged
 
     def forget(self) -> None:
         self.led.clear()
+        self.path.clear()
         self.last = None
+
+    def _same(self, a: tuple, b: tuple) -> bool:
+        """The same step from the same screen, also when a position is a little off."""
+        one, two = a[1], b[1]
+        return a[0] == b[0] and (one.raw == two.raw or bool(one.verb == two.verb and one.target and two.target and one.target.point and two.target.point and not (one.more or two.more)
+                    and one.target.role == two.target.role and all(abs(x - y) <= self.NEAR for x, y in zip(one.target.point, two.target.point))))
+
+    def _rounds(self, path: list[tuple], times: int) -> int:
+        """Over how many steps the end of this path went round so often. 0: it did not."""
+        return next((size for size in (2, 3, 4) if len(path) >= size * times and
+                     all(self._same(path[-n], path[-n - size]) for n in range(1, size * (times - 1) + 1))), 0)
+
+    def turning(self, scene: Scene) -> str:
+        """Said once, after the second time round the same screens: early enough to try something else."""
+        size = self._rounds(self.path, 2)
+        if not size or self._rounds(self.path[:-1], 2) or self.path[-size][0] != Runner._still(scene):
+            return ""
+        return (f"You have gone round in a circle: the last {size} steps, {'; '.join(a.raw[:60] for _, a in self.path[-size:])}, were done twice, and the screen is as it was before. "
+                "The same again brings the same. If the request is fulfilled, write done. Otherwise take another way")
 
     def did(self, scene: Scene, action: Action, result: Result) -> None:
         """The first step of a reply. A picture that changed without a word on the list is no circle: nobody knows what it shows now."""
-        told = result.status in ("ok", "fail") or result.proves or "nothing visible changed" in result.note
+        told = result.status in ("ok", "fail") or result.proves or "nothing visible changed" in result.note or "only a clock went on" in result.note
         moved = action.verb == "scroll" and result.status == "ok"
         if action.verb in self.STEPS and told and not moved and not result.taken and not _UNSEEN.search(action.raw):
             self.last = Runner._still(scene), action.raw
+            self.path = [*self.path[-15:], (self.last[0], action)]
+        else:
+            self.path.clear()
 
     def saw(self, scene: Scene) -> None:
         """The screen after that reply."""
@@ -815,6 +864,8 @@ class Circles:
         if action.verb not in self.STEPS or not self.led:
             return False
         now = Runner._still(scene)
+        if (size := self._rounds(self.path, self.ROUNDS)) and self._same(self.path[-size], (now, action)):
+            return True
         return any(times >= (self.TWICE if after == now else self.OFTEN) for after, times in self.led.get((now, action.raw), {}).items())
 
 
@@ -823,6 +874,7 @@ class Ground:
     which Circles does not notice. Then the model hears it, with the entries that it has not tried."""
 
     LONG = 6                             # so many steps in a row without anything new
+    BACK = 3                             # or so often on the same screen, when the last steps brought nothing new either
     ENTRIES = {"button", "link", "tab", "tabitem", "menuitem", "listitem", "treeitem"}
     PAGES = re.compile(r"\bpage\s+(\d+)\s*(?:of|/)\s*(\d+)\b|\b\d+\s?[-\u2013]\s?(\d+)\s+of\s+(\d+)\b", re.I)
 
@@ -831,18 +883,50 @@ class Ground:
         self.words: set[str] = set()
         self.entries: dict[str, str] = {}        # those that can be opened, as they are written on the screen
         self.tried: set[str] = set()
+        self.dead: dict[str, str] = {}           # what was clicked and did nothing, as it is written on the screen
         self.here: dict[str, str] = {}
         self.stale, self.acted = 0, False
+        self.been: Counter = Counter()           # how often each screen was come to
+        self.fits: dict[str, int] = {}           # how many words of the request stand in the row of an entry
+        self.at: frozenset = frozenset()
         self.found = 0                           # screens that brought something new
 
     def did(self, names) -> None:
         self.acted = True
-        self.tried.update(_countless(n) for n in names if n)
+        self.tried.update(_entry(n) for n in names if n)
 
-    def saw(self, scene: Scene) -> str:
+    def click(self, name: str, result: Result) -> None:
+        """Remembers what does nothing, until it does something after all."""
+        if not name or len(name) > 80:
+            return
+        if result.status == "weak" and re.search(r"nothing visible changed|only a clock went on", result.note):
+            self.dead[_entry(name)] = name
+        elif result.status == "ok":
+            self.dead.pop(_entry(name), None)
+
+    def useless(self, scene: Scene) -> str:
+        """Those of them that are on the screen now, from the second on: one alone is in the last steps anyway."""
+        shown = {_entry(c.name) for c in scene.controls if c.name}
+        names = [name for key, name in self.dead.items() if key in shown][-8:]
+        return f"Clicked before, and nothing happened: {'; '.join(names)}. Leave these alone." if len(names) > 1 else ""
+
+    @staticmethod
+    def _shape(name: str) -> str:
+        """"INV-2041" and "INV-2042" are entries of one kind. "": it has no number of its own."""
+        name = name.strip()
+        return re.sub(r"[^\W\d_]", "a", re.sub(r"\d", "9", name)) if len(name) <= 40 and re.search(r"\d{3}", name) else ""
+
+    def records(self) -> list[str]:
+        """Entries of a list that were never opened, those on the screen first."""
+        kinds = Counter(shape for name in self.entries.values() if (shape := self._shape(name)))
+        both = {**self.here, **self.entries}
+        found = [(key, name) for key, name in both.items() if key not in self.tried and kinds.get(self._shape(name), 0) > 1]
+        return [name for _, name in sorted(found, key=lambda x: -self.fits.get(x[0], 0))][:12]
+
+    def saw(self, scene: Scene, task: str = "") -> str:
         """The screen after a reply. Returns what to tell the model, mostly nothing."""
-        words = {_countless(x) for c in scene.controls for x in (c.name, c.value) if x}      # "5 min ago" is nothing new after "4 min ago"
-        self.here = {_countless(c.name): c.name for c in scene.controls if c.role in self.ENTRIES and c.enabled and len(c.name.strip()) > 1
+        words = {_entry(x) for c in scene.controls for x in (c.name, c.value) if x}      # "5 min ago" is nothing new after "4 min ago"
+        self.here = {_entry(c.name): c.name for c in scene.controls if c.role in self.ENTRIES and c.enabled and len(c.name.strip()) > 1
                 and not (RISKY.search(c.name) or _FOR_GOOD.match(c.name) or _SAVES.match(c.name))}
         new = len(words - self.words)
         self.words |= words
@@ -853,21 +937,36 @@ class Ground:
                 if at >= self.pages.get(place, (0, ""))[0]:
                     self.pages[place] = at, "" if at >= last else m[0]
         self.entries.update(self.here)
+        about = ground._words(task)
+        for c in scene.controls if about else ():
+            if c.role in self.ENTRIES and self._shape(c.name):
+                y, key = c.center[1], _entry(c.name)
+                row = {w for x in scene.controls if x.name and len(x.name) < 200 and x.rect[1] <= y < x.rect[3] and x.rect[3] - x.rect[1] < 120 for w in ground._words(x.name)}
+                self.fits[key] = max(self.fits.get(key, 0), len(row & about))
+        at, before = frozenset(self.here), self.at
+        self.at = at
+        self.been[at] += at != before
         if not self.acted:
             return ""
         self.acted = False
         self.stale = 0 if new > 2 else self.stale + 1
         self.found += new > 2
-        if self.stale < self.LONG:
+        back = at != before and self.been[at] >= self.BACK and self.stale > 1 and bool(self.records())
+        if self.stale < self.LONG and not back:
             return ""
-        self.stale = 0
-        return f"The last {self.LONG} steps showed only what you had seen before in this task. If you are looking for something, it is not in the places where you have been, so do not go back to them. " + self.untried()
+        if back:
+            self.been[at] = 0
+        steps, self.stale = self.stale, 0
+        return f"The last {steps} steps showed only what you had seen before in this task. If you are looking for something, it is not in the places where you have been, so do not go back to them. " + self.untried()
 
     def untried(self) -> str:
-        near = [name[:60] for key, name in self.here.items() if key not in self.tried][:30]
-        far = [name[:60] for key, name in self.entries.items() if key not in self.tried and key not in self.here][:30]
+        records = self.records()
+        open_ = lambda key, name: key not in self.tried and key not in self.dead and name not in records
+        near = [name[:60] for key, name in self.here.items() if open_(key, name)][:30]
+        far = [name[:60] for key, name in self.entries.items() if open_(key, name) and key not in self.here][:30]
         on = list(dict.fromkeys(words for _, words in self.pages.values() if words))
-        return "" if not (near or far) else ((f"A list that you have seen goes on ({'; '.join(on)[:80]}), and you have not seen its later pages: what you look for may be there. " if on else "")
+        return "" if not (near or far or records) else ((f"You have seen these entries and never opened them: {'; '.join(records)}. Those that fit the request best come first. Notes and details mostly stand inside an entry, "
+                 "often further down in it or in another entry that it links to. " if records else "") + (f"A list that you have seen goes on ({'; '.join(on)[:80]}), and you have not seen its later pages: what you look for may be there. " if on else "")
                 + (f"Not tried yet on this screen: {'; '.join(near)}. " if near else "") + (f"Seen on other screens and not tried: {'; '.join(far)}. " if far else "")
                 + "Think about which of these can hold it, and go there")
 
@@ -906,14 +1005,16 @@ def _STOPS_FIRST(task: str) -> bool:
 
 
 class Agent:
-    MAX_TURNS = 40
+    MAX_TURNS = 40                       # rounds; a task that still gets to new screens then goes on, up to MAX_TURNS_GOAL
+    IDLE = 10                            # so many rounds without a new screen, and that is over
     PATIENCE = 900                       # seconds in which watching the screen for something does not count as a round
     MAX_SHOTS = 8                        # screenshots it remembers
     QUICK_SHOTS = 3                      # and how many of them go along with a quick step; each one costs time and money
     MAX_TURNS_GOAL = 300                 # a game has many rounds
     NOTE = 0.8                           # seconds after a step in which the model may finish the line about it
+    BEFORE = 6.0                         # seconds for the same when the request waits for something: it can be over soon
     THINKS = 10.0                        # seconds that extra thinking may take while the screen goes on: what is waited for could come meanwhile
-    MOST_LINES = 60                      # so many of the last steps are told again; older ones only cost time
+    MOST_LINES = 40                      # so many of the last steps are told again in full; the older ones in short, see longrun.py
     SAME_LINES = 5                       # the same line so often in a row, and then a look at what it brought
 
     def __init__(self, model: Model | None, eyes: Eyes, hands: Hands, confirm=None, ask=None, show=print, overlay=None, say=None):
@@ -1556,7 +1657,7 @@ class Agent:
         if not self.out.first_action:
             self.out.first_action = time.perf_counter() - self.start
         self.out.actions += 1
-        stood = self._stood_for(action)
+        stood, seen_then = self._stood_for(action), getattr(self.runner, "seen", None)
         waited = self.hands.waited
         sent = getattr(self.hands, "sent", 0)
         started = time.perf_counter()
@@ -1574,8 +1675,15 @@ class Agent:
                 since, writing = self.runner.seen_sequence, self.runner.changes.sequence
                 clocks = [c.rect for c in seen.controls if c.role != "document" and _timeless(c.name) == "<time>"] if seen else []
 
+                gone = ""
+
                 def same() -> bool:
+                    nonlocal gone
                     now = self.eyes.scene()
+                    if self.runner.put_back(now):
+                        now = self.eyes.scene()
+                    elif self.runner.keeps and (gone := gone or self.runner._undone(now)):
+                        return False
                     self.runner.changes.observe(now, time.perf_counter())
                     if self._came_by(seen, since):
                         return False         # it may be gone again by now
@@ -1590,9 +1698,11 @@ class Agent:
                 elapsed = time.perf_counter() - started
                 early, late = self._came_by(seen, since, writing), self._came_by(seen, max(since, writing))
                 result = Result("ok", f"watched for {elapsed:.2f}s, check the condition again" + (f". New while you were still writing: {early}" if early else "")
-                                + (f". New during the wait: {late}" if late else ""), ms=elapsed * 1000)
+                                + (f". New during the wait: {late}" if late else "") + (f". {gone}" if gone else ""), ms=elapsed * 1000)
             else:
                 result = self.runner.run(action)
+            if self.runner.put:
+                result.note, self.runner.put = f"{result.note}. {self.runner.put}", ""
             if checkpoint:
                 self._workflow.after(result)
         except Stopped:
@@ -1609,6 +1719,21 @@ class Agent:
         self._write(action=action.raw, status=result.status, note=result.note, ms=round(result.ms))
         self.show(f"  {'+' if result.status == 'ok' else '~' if result.status == 'weak' else 'x'} {action.raw}   [{result.ms:.0f} ms] {result.note}")
         self.out.history.append(f"{action.raw}{stood}  -> {result.status} at +{time.perf_counter() - self.start:.2f}s: {result.note[:200]}")
+        if result.status == "ok" and action.verb in ("click", "press"):
+            button = self._meant(action, seen_then) if action.target and seen_then else None
+            name = button.name if button else action.text or (action.target.name if action.target else "") or ""
+            if said := re.search(r'seems to refuse it: "([^"]+)"', result.note):
+                self._refused = name, said[1]
+                self._ticks.refused()
+            else:
+                if name and name == self._refused[0]:
+                    self._refused = "", ""
+                if action.verb == "click" and button and button.role == "button" and heed.TAKES.match(name):
+                    self._ticks.clear()          # it took them along
+                elif action.verb == "click":
+                    self._ticks.clicked(button)
+        if result.status == "ok" and action.verb in ("set", "click") and action.target and seen_then:
+            self._kept.note(action, self._meant(action, seen_then), seen_then)
         self.hands.check()
         return result
 
@@ -1793,7 +1918,8 @@ class Agent:
         watched = self._watched
         chooses = action.verb == "click" and action.target and (c := self._meant(action, scene)) and (
             c.role in ("link", "tab", "treeitem") or re.match(r"(?:select|choose|highlight|show|view|expand)\b", c.name, re.I)
-            or re.search(r"\b(?:settings|options|preferences|details|menu|overview|account|history)$", c.name, re.I))       # a page or a tab is only opened
+            or re.search(r"\b(?:settings|options|preferences|details|menu|overview|account|history)$", c.name, re.I)       # a page or a tab is only opened
+            or any((wrong := self._elsewhere(b, scene)) and ground.names_it(wrong[0], c.name) for b in scene.controls[:400]))     # it makes another button work on the right thing
         # Typing and choosing is preparation, and asking about it would only cost the time before the moment. A button can be the very step that waits.
         weighty = self._weighty(action, scene) or action.verb == "press" and re.search(r"enter|return|delete", action.text, re.I) or action.verb in ("click", "doubleclick") and (
             c := self._meant(action, scene)) and (c.role == "button" or self.runner.weighty(c.name))
@@ -1850,6 +1976,72 @@ class Agent:
     _stood_names: set = set()
     _told_end = False
 
+    _ticks, _told_ticks = heed.Ticks(), set()
+    _alike: list = []
+    _written, _read_it, _guesses, _told_vague = "", False, 0, False
+
+    def _only_like_it(self, scene: Scene) -> str:
+        """A new line tells of something like the event, and lacks a word of it. Said while the line is there."""
+        here = {c.name for c in scene.controls}
+        told = [f'"{line[:120]}" does not say ' + " or ".join(f'"{w}"' for w in words[:3]) for line, words in self._alike if line in here]
+        return (f'You wait for "{self._waits_for}". New on the screen: {"; ".join(told)}. Someone or something else can do nearly the same. Act only if it is the very one that is meant. '
+                "If it is another one, do nothing yet and go on watching.") if told else ""
+
+    def _any_of_them(self, action: Action, scene: Scene) -> str:
+        """Before it waits with a final step: would the words it watches for also be true of someone or something else? At the moment itself there is no time to ask."""
+        if self._told_vague or action.words[:1] != ("there",) or action.cases or not action.target or action.target.id is not None or action.target.near or not action.then \
+                or not self._keeps(action.then, scene) or not (left := heed.missing(self._waits_for, action.target.name or "")):
+            return ""
+        self._told_vague = self._told_moment = True
+        return (f'"{(action.target.name or "")[:60]}" would also be true when it happens with another than the one that is meant: it leaves out ' + " and ".join(f'"{w}"' for w in left[:3])
+                + '. Watch for words that only this one brings, or add by "..." with what stands beside them. If you cannot know the words, write wait and judge the new line yourself. '
+                "If no other can come, write the same line again")
+
+    def _leftover(self, action: Action, scene: Scene) -> str:
+        """A button that takes along what is ticked, while something is ticked still from a try that failed. Said once for the same ones."""
+        c = self._meant(action, scene) if action.verb in ("click", "doubleclick") and action.target and not action.more else None
+        if not c or c.role != "button" or not c.enabled or not heed.TAKES.match(c.name):
+            return ""
+        self._ticks.saw(scene)
+        old = self._ticks.leftover(self.task, scene)
+        if not old or frozenset(old) in self._told_ticks:
+            return ""
+        self._told_ticks.add(frozenset(old))
+        new = [name for _, name in self._ticks.chosen if name not in old]
+        names = lambda some: ", ".join(f'"{n[:60]}"' for n in some[:4])
+        return (f'{names(old)} is still chosen from before, and "{c.name[:40]}" takes that along together with {names(new)}. If it is not wanted now, take it out first: '
+                "look for it if it is out of sight, and click it again. If all of them are wanted, write the same line again")
+
+    def _unread(self, action: Action, scene: Scene, text: str, image: str) -> str:
+        """The request says that a detail is written somewhere. Before a step that can hardly be taken back, someone looks over whether it was read or guessed."""
+        if not self._written or self._read_it or self._guesses >= 2 or self._early or self.exact or self._in_game or not self._final(action, scene):
+            return ""
+        second = self._beside() if self.runner.budget(6) >= 6 else None
+        if not second:
+            return ""
+        last = next((words for _, words in reversed(self.out.thoughts)), "")
+        missing = second.read_up(text, image if second.model.vision else "", f'The detail: "{self._written}"\nIts last words: {last}\nThe step it wants to take now: {action.raw[:600]}',
+                                 self.hands.check)
+        self._read_it = missing == ""
+        if not missing:                          # read, or no answer in time
+            return ""
+        self._guesses += 1
+        return (f'the request says "{self._written}", and that was not read yet, as far as the steps show. {missing} Do not go on with a value that only seems likely: what you end or book now cannot be '
+                "put right later. Look for it first, in the places that you have not opened yet. If you did read it, write a line that starts with # with its words and where they stand, and then the same line again")
+
+    def _final(self, action: Action, scene: Scene) -> bool:
+        """Does it end, book, send or save something?"""
+        c = self._meant(action, scene) if action.verb in ("click", "doubleclick") and action.target else None
+        return self._keeps(action, scene) or bool(c and c.role == "button" and c.enabled and _SAVES.match(c.name))
+
+    def _guessed(self, action: Action, scene: Scene) -> str:
+        """It was told twice that the detail is missing and goes on with a guess. That is for the user to decide."""
+        if self._read_it or self._guesses < 2 or not self._final(action, scene):
+            return ""
+        self._read_it = True
+        c = self._meant(action, scene) if action.target else None
+        return f'I could not find what you said: "{self._written}". Should I still go on' + (f' and click "{c.name[:60]}"?' if c else "?")
+
     def _works_on_what(self, action: Action, scene: Scene) -> str:
         """A step that waits for its moment cannot be looked over once more then. So it is now, if the button does not say what it works on."""
         step = action.then
@@ -1868,7 +2060,78 @@ class Agent:
             return "use a separate type step for the user's exact quotation"
         if self._stranger(action, scene):
             return "it is not clear that the user means this. Use a single click for it"
-        return rules.conflict(action, scene) or self._made_up(action, scene)
+        return rules.conflict(action, scene) or self._made_up(action, scene) or self._mixed_up(action, scene) or self._leftover(action, scene)
+
+    def _mixed_up(self, action: Action, scene: Scene) -> str:
+        """The button of an entry whose name only begins like the one in the request. Said once for each entry, and for what cannot be
+        taken back until the right one was at least looked for. "Cancel" is harmless in a dialog and final in a row."""
+        step = action.then or action
+        c = self._meant(step, scene) if step.verb in ("click", "doubleclick") and step.target else None
+        if not c or self.exact or self._in_game or c.role != "button":
+            return ""
+        names = [t.name for t in row_of(scene, c)]
+        found = ground.other_name(self.task, names) if names else None
+        if not found and (wrong := self._elsewhere(c, scene)):
+            told = self._told_names.setdefault(wrong, [])
+            told.append((len(self.out.history), time.perf_counter()))
+            return "nothing was clicked. " + self._point_it(c, wrong, scene) if len(told) <= 3 else ""
+        if not found:
+            return ""
+        told = self._told_names.setdefault(found, [])
+        final = self.runner.weighty(c.name) or _DROPS.match(c.name)
+        since = self.out.history[told[0][0]:] if told else []
+        waited = time.perf_counter() - told[0][1] if told else 0.0       # a wait that something else ended after a second has not shown that the right one will not come
+        looked = any(line.startswith(("scroll", "asked", "(watched ")) for line in since) or any(line.startswith(("when ", "wait", "watch")) for line in since) and (
+            not final or waited >= LOOKS_FOR)
+        if looked or len(told) >= (3 if final else 1):
+            return ""
+        told.append((len(self.out.history), time.perf_counter()))
+        if final and len(told) == 2 and (came := self._comes(found[0], LOOKS_FOR - waited)) is not None:       # it insists: then this PC looks out for the right one
+            begin = f'nothing was clicked, because "{found[1][:60]}" is another entry than "{found[0]}". '
+            if came:
+                return begin + f'"{came[:60]}" has come up just now: use what stands by that'
+            self.out.history.append(f'(watched {LOOKS_FOR:.0f} s for "{found[0]}": no such entry came)')
+            return begin + (f'I watched for "{found[0]}" and none came. Look further down or on another page, or ask the user. Only if they can have meant nothing but '
+                            f'"{found[1][:60]}", write the step again')
+        begin = f'nothing was clicked, because this is another entry. The request says "{found[0]}", and "{c.name[:40]}" #{c.id} stands by "{found[1][:60]}". '
+        if there := next((x for x in scene.controls if x.name and len(x.name) < 200 and found[0].lower() in x.name.lower()), None):
+            return begin + f'#{there.id} is called "{there.name[:60]}": use what stands by that'
+        return (begin + f'No entry on the screen is called "{found[0]}" now, so it may still come, or stand further down or on another page. To wait for it, write: '
+                f'when "{found[0]}" click "{c.name[:40]}" by "{found[0]}". Or scroll to look for it. If it does not turn up, ask the user')
+
+    def _elsewhere(self, c, scene: Scene) -> tuple[str, str] | None:
+        """A button that does not say what it works on, while the words beside it name another number than the request."""
+        if c.role != "button" or not c.name or re.search(r"\d", c.name):
+            return None
+        return ground.other_code(self.task, [t.name for t in row_of(scene, c) or next_to(scene, c)])
+
+    @staticmethod
+    def _point_it(c, wrong: tuple[str, str], scene: Scene) -> str:
+        ways = [x for x in scene.controls if x.role in ACTIONABLE and x.enabled and ground.names_it(wrong[0], x.name)][:3]
+        return (f'"{c.name[:40]}" #{c.id} stands by "{wrong[1][:60]}", and the request says "{wrong[0]}": now it would work on the wrong one. First make it work on the right one'
+                + (", for example with " + " or ".join(f'#{x.id} "{x.name[:60]}"' for x in ways) if ways else "")
+                + f', then see that "{wrong[0]}" stands by "{c.name[:40]}"')
+
+    def _points_wrong(self, scene: Scene) -> str:
+        """Said with every look, so that it is put right long before the moment comes."""
+        if self._in_game or self.exact or not re.search(r"\d", self.task):
+            return ""
+        for c in scene.controls[:400]:
+            if c.role == "button" and c.enabled and not row_of(scene, c) and (wrong := self._elsewhere(c, scene)):
+                return self._point_it(c, wrong, scene)
+        return ""
+
+    def _comes(self, name: str, seconds: float) -> str | None:
+        """The entry with this name as soon as it is on the screen, "" when it did not come, None when there is no time to look."""
+        end = time.perf_counter() + self.runner.budget(seconds)
+        if seconds <= 0:
+            return None
+        while time.perf_counter() < end:
+            self.hands.check()
+            if there := next((c for c in self.runner.look().controls if c.name and len(c.name) < 200 and name.lower() in c.name.lower()), None):
+                return there.name
+            self.hands.sleep(0.15)
+        return ""
 
     @property
     def _watched(self) -> bool:
@@ -1886,6 +2149,27 @@ class Agent:
                 ". Has the event really come since you began, or was it so already? Can what you did still change back, run out or be needed once more before the time of the request is over? "
                 "If so, write wait 50 or quick and stay with it. Only when all of it is over, write done again")
 
+    def _keeps(self, action: Action, scene: Scene) -> bool:
+        """Was this a step that can hardly be taken back?"""
+        if action.verb == "quick":
+            return "final(" in action.text
+        step = action.then or action
+        c = self._meant(step, scene) if step.verb in ("click", "doubleclick") and step.target else None
+        return bool(self._weighty(action, scene) or c and (self.runner.weighty(c.name) or _DROPS.match(c.name) and row_of(scene, c)))
+
+    def _unproven(self, answer: str, text: str, image: str) -> str:
+        """Before the user is told that something is done which can hardly be taken back, or which had to wait for its moment: a second pair of eyes, once."""
+        if self._audited or self._early or self.exact or self.brief or self._in_game or not self.out.actions or self.runner.budget(6) < 6:
+            return ""
+        if not (self._for_keeps or self._waits_for or _LASTS.search(self.task)) or re.search(
+                r"\b(?:unable to|could(?: not|n['\u2019]t)|cannot|can['\u2019]t|failed|did(?: not|n['\u2019]t)|unverified|incomplete)\b", answer, re.I):
+            return ""
+        self._audited = True
+        second = self._beside()
+        if odd := [f'the request says "{said}", and a step was meant for "{name}"' for said, name in self._told_names]:
+            answer += f"\nKnown from the steps: {'; '.join(odd[:3])}."
+        return second.audit(text, image if second.model.vision else "", answer, self.hands.check) if second else ""
+
     def _keep_stood(self, scene: Scene) -> None:
         """How things stood when a page was first shown, for a request that waits: what was open already has not just opened."""
         if not self._waits_for or self._early or not scene.window:
@@ -1895,6 +2179,8 @@ class Agent:
         first = not self._stood_names
         self._stood_names |= {(c.role, _countless(c.name)) for c in fresh}
         if not first and len(fresh) <= 25:           # a few new words can be the very event
+            tells = [(c.name, " ".join(x.name for x in row_of(scene, c) if x is not c)) for c in fresh if c.role not in ACTIONABLE]
+            self._alike = (self._alike + heed.only_alike(self._waits_for, tells))[-2:]
             return
         about = {w[:5] for w in re.findall(r"[^\W\d_]{4,}", self._waits_for.lower())} - {"when", "whene", "once", "soon", "until", "after", "unles", "that", "this", "then", "they", "there", "from", "with"}
         told = [f"{c.name[:90]}" + (f" = {c.value[:40]}" if c.value else "") + (f" ({c.state})" if c.state else "") for c in fresh
@@ -1983,9 +2269,14 @@ class Agent:
             clause = re.split(r"[;!?\n]|(?<!\d)[.,]|[.,](?!\d)", self.task[m.start():], maxsplit=1)[0].strip()
             if m[0].lower() == "until" and not re.search(r"\b(?:not|never|don.?t)\b", self.task[:m.start()], re.I):
                 continue                     # "press it until it says 5" is about doing it at once, and again
-            if len(clause.split()) > 1 and not _NO_MOMENT.match(clause) and not wants_answer(self.task):
+            if len(clause.split()) > 1 and not _NO_MOMENT.match(clause) and not _FALLBACK.match(self.task, m.start()) and not wants_answer(self.task):
                 return clause[:160]
         return ""
+
+    @property
+    def _conditional(self) -> bool:
+        """Something in the request has to be seen first. A fallback alone holds nothing up."""
+        return any(not _FALLBACK.match(self.task, m.start()) for m in _CONDITION.finditer(self.task))
 
     @staticmethod
     def _asks(task: str) -> bool:
@@ -2021,6 +2312,36 @@ class Agent:
                 names.append(c.name if c else action.target.name or "")
         return names
 
+    _refused = ("", "")
+
+    @property
+    def _thorough(self) -> bool:
+        """The user chose more than low: then a hard moment is thought over, whoever else thinks about it."""
+        return getattr(self.model, "effort", "") in ("medium", "high", "xhigh", "max")
+
+    _useless = ""            # what was clicked before without any effect, for the next question
+    _under: tuple = ((), ())           # the dialog in front, and what it has further down
+
+    def _below(self, scene: Scene) -> str:
+        """What the dialog in front has further down. It is read once, so that nobody closes it without knowing what was in it."""
+        dialog = next((c for c in scene.controls if c.role == "dialog"), None)
+        if not dialog or not scene.window or self._in_game or not hasattr(self.eyes, "whole"):
+            return ""
+        l, t, r, b = dialog.rect
+        panes = [p for p in scene.panes if p.down is not None and 0 <= p.down < 99.9 and l - 4 <= p.rect[0] and t - 4 <= p.rect[1] and p.rect[2] <= r + 4 and p.rect[3] <= b + 4]
+        if not panes:
+            return ""
+        pane = max(panes, key=lambda p: (p.rect[2] - p.rect[0]) * (p.rect[3] - p.rect[1]))
+        here = {c.name for c in scene.controls}
+        key = scene.window.hwnd, dialog.name, next((c.name for c in scene.controls if c.role == "header"), "")
+        if self._under[0] != key:
+            names = [c.name for c in self.eyes.whole(scene.window.hwnd, 2000, 0.5) if c.name and len(c.name) <= 60
+                     and c.role in ("button", "link", "tab", "header", "edit", "checkbox", "combobox", "radio")
+                     and (c.rect[2] - c.rect[0] <= 1 or pane.rect[0] <= c.center[0] < pane.rect[2] and c.rect[3] > pane.rect[3])]
+            self._under = key, tuple(dict.fromkeys(names))
+        names = [re.sub(r"\s+", " ", n).strip() for n in self._under[1] if n not in here][:14]
+        return f"This dialog goes on further down. Out of sight there: {'; '.join(names)}. read gives you all of it at once, without scrolling. Look there too before you close it as having nothing." if names else ""
+
     def _still_there(self, action: Action, scene: Scene) -> bool:
         """Adaptive vision looks again after each step. The next key of a calculator or field of a form needs no new look: its control is where the model
         saw it, and nothing else has come up. A button that sends, saves or deletes always waits for one, and so does text with an Enter."""
@@ -2028,6 +2349,10 @@ class Agent:
             return True                  # what was selected is copied right away
         if action.verb == "press" and re.fullmatch(r"enter|return", action.text.strip(), re.I) and self.out.history and re.match(r"type\b.*-> ok", self.out.history[-1]):
             now = self.eyes.scene()      # it belongs to the text, as in type "words\\n", as long as the cursor is still in a field of this window
+            return bool(now.focused and now.focused.role in ("edit", "combobox") and scene.window and now.window and now.window.hwnd == scene.window.hwnd)
+        if (action.verb == "type" and not action.target and action.text and "\n" not in action.text and self.out.history
+                and re.match(r"click\b.*-> ok\b.*the cursor is in (?:edit|combobox)\b", self.out.history[-1])):
+            now = self.eyes.scene()      # the click was there to put the cursor into the field
             return bool(now.focused and now.focused.role in ("edit", "combobox") and scene.window and now.window and now.window.hwnd == scene.window.hwnd)
         if action.cases:
             return False  # evaluate a complete plan against its own fresh baseline
@@ -2126,6 +2451,7 @@ class Agent:
         if self.brief:                # a small model has little room, and gets lost in what it read before
             self._space = min(self._space, brief.PAGES >> self._tight)
             self._make_room()
+        watched = False               # the last reply ended with a wait, so what moved meanwhile is what it asked for
         stale_replies = moved = 0     # replies in a row that came too late: for another window, for a changed picture
         doubted: set[str] = set()     # steps that were questioned once
         again: dict[str, int] = {}    # the same line, how often in a row it brought nothing
@@ -2141,13 +2467,25 @@ class Agent:
         found_then = 0                # how much it had found when it asked the last one
         self.runner.watchful = bool(self.live)
         self.runner.vet = self._vet
+        self.runner.moment, self.runner.told_lines = self._waits_for, set()
+        self._for_keeps = self._audited = False      # it did something that can hardly be taken back; someone has looked it over
         self._stood, self._stood_names, self._told_end = [], set(), False
         self._told_for_good: set[str] = set()     # the steps for good that it has looked over
+        self._told_names: dict[tuple[str, str], list[tuple[int, float]]] = {}      # entries with another name, and how many steps were done and when it was told
+        self._kept = Kept()           # the settings it made, to see whether they still stand
+        self._ticks, self._told_ticks = heed.Ticks(), set()
+        self._alike: list[tuple[str, list[str]]] = []       # new lines that tell of something like the event that the request waits for
+        self._written, self._read_it, self._guesses, self._told_vague = heed.written(self.task), False, 0, False
+        self._refused = ("", "")      # the last step that the program refused, and its words, until that step goes through
         came = False                  # what the request waits for has happened
         self._told_works = False      # it was asked what the button that it waits to press works on
         self._told_moment = False     # it was reminded that the request waits for something
         checked = asked = False       # it was reminded of the goal and has done nothing since; it was told to decide for itself
-        while turns < (self.MAX_TURNS_GOAL if self._pursuing else self.MAX_TURNS):
+        known_screens: set[int] = set()
+        fresh = steps_then = over_then = 0      # the round that last got somewhere, and how many steps and finished subtasks there were
+        latest = None                 # the last step on the PC: the screen before it, the step, and what came of it
+        questioned: set[str] = set()  # why done was held back once
+        while turns < (self.MAX_TURNS_GOAL if self._pursuing or turns - fresh < self.IDLE else self.MAX_TURNS):
             turns += 1
             self.hands.check()
             if self._early and self._early.words != self.task:       # the user has said the next step meanwhile
@@ -2235,17 +2573,29 @@ class Agent:
             went_well, smooth = smooth, False
             uncertain.observe(scene)
             circles.saw(scene)
+            stand, over = hash(Runner._still(scene)), sum(over for _, over in self.todo)
+            if over > over_then or self.out.actions > steps_then and stand not in known_screens:
+                fresh = turns
+            known_screens.add(stand)
+            steps_then, over_then = self.out.actions, over
             self._shield = bool(scene.window and desktop.blocks_input(scene.window.hwnd))
             goes_round = not (self._in_game or hides(scene) or tells_nothing(scene) or trainer(scene.window) or webosu.active(scene) or _OFTEN.search(self.task))
             self._keep_seen(scene)
             self._keep_stood(scene)
+            self._ticks.saw(scene)
             if self.runner.missed:
                 note = f"{note}. {self.runner.missed}" if note else self.runner.missed
                 self.runner.missed = ""
-            if goes_round and (stale := ground_covered.saw(scene)):
+            if goes_round and (stale := ground_covered.saw(scene, self.task)):
                 self._write(stale=stale)
                 wrong = True
-                note, deep = f"{note}. {stale}" if note else stale, not self._second     # else that one thinks about it, and the steps go on
+                note, deep = f"{note}. {stale}" if note else stale, self._thorough or not self._second     # else that one thinks about it, and the steps go on
+            self._useless = ground_covered.useless(scene) if goes_round else ""
+            self.runner.keeps, self.runner.known = bool(self._waits_for) and not self._in_game, ground_covered.words
+            if goes_round and (turning := circles.turning(scene)):
+                self._write(turning=turning)
+                wrong = True
+                note, deep = f"{note}. {turning}" if note else turning, self._thorough or not self._second
             self.runner.hurry = self._pursuing and any(c.role == "text" and re.fullmatch(r"\d{1,2}:\d{2}", c.name.strip()) for c in scene.controls)
             # The system is asked first. A screenshot is taken only when that is not enough: the model asked for one or is stuck,
             # the app reports nothing, or the user repeated the request or said it went wrong.
@@ -2262,7 +2612,11 @@ class Agent:
             finals = final
             unseen = unseen + 1 if by_list else 0
             image = self._image(scene, not by_list and (bool(why) or bool(self.live) and not self.brief), force=want_image, small=small)       # a small model reads the list better and quicker
+            watching = bool(self.live and scene.window and not self.brief) and (watched or hides(scene) or bool(self._waits_for or _LASTS.search(self.task)))
+            if watching and not (image or by_list) and self.live.moved(scene.window):        # it looks as before, but something came up and went again
+                image = self._image(scene, True, force=True, small=small)
             pictured = here
+            between: list[tuple[float, str]] = []
             if self.live and self.model.vision and scene.window:
                 if not image and self.brief and not why:
                     pass
@@ -2272,6 +2626,8 @@ class Agent:
                 elif not image:
                     note += "\nThe window looks unchanged since the last observation. Use the controls or request look for a picture."
                 else:
+                    if watching:
+                        between = self.live.moved(scene.window)
                     self.live.observe(self.eyes.screen, scene.window, self.runner.view)
                     if small:
                         note += "\nThe picture is a small one. When you cannot read something in it that the list does not say, look brings a sharp one."
@@ -2282,15 +2638,23 @@ class Agent:
             # An ordinary step sees only the screen now: earlier pictures cost time and money, and look brings them.
             earlier = self._earlier(self.MAX_SHOTS if think else self.QUICK_SHOTS) if image and needed and not rules.replace else []
             more = small or bool(self.shots) and not (earlier or rules.replace)
+            if between:
+                earlier = [(f"In between, {ago:.1f} s ago:", picture) for ago, picture in between]
+                note += ("\nThe small pictures were taken between your last picture and the one now, oldest first. They show what moved or came up and went again. "
+                         "Only the last picture is the screen now: positions count on that one alone.")
             if image and not self.live:
                 if self._keep(image, scene):
                     earlier = earlier[:-1]       # no need to send the same picture twice
                     note += "\nThe picture looks unchanged since the previous observation. Check the actual outcome before repeating input."
-            text = self._prompt(self.task, scene, note + (f"\n{told}" if told else ""), bool(image), bool(earlier), told)
+            text = self._prompt(self.task, scene, note + (f"\n{told}" if told else ""), bool(image), bool(earlier) and not between, told)
             self._think_beside(text, image, turns, wrong)
             self.out.calls += 1
             want_image, note, told, before = False, "", "", told
-            extra, deep, self._puzzle = {"deep": self.THINKS if self.live else True} if deep or self._puzzle else {}, False, False
+            limit = self.BEFORE if self._waits_for else self.THINKS
+            extra = {"deep": limit if self.live else True} if deep or self._puzzle else {}
+            if think and not extra and self.live and getattr(self.model, "effort", "") not in ("", "none"):
+                extra = {"deep": limit}       # also what the user chose to be thought over well must not outlast the moment
+            deep = self._puzzle = False
             if self.brief:
                 extra["max_tokens"] = brief.REPLY if not wants_answer(self.task) else 3 * brief.REPLY
             proven = True     # the model is looking at the current screen, so it may judge it
@@ -2301,7 +2665,11 @@ class Agent:
             prose, noted, began = "", False, len(self.out.history)
             row, first = 0, None      # the same line, how often in a row; the first step of this reply, and what it brought
             known = False             # adaptive vision: the next line may run without a new look, if its control is still there as it was
-            stream = self.model.stream(system, text, image, earlier=earlier, think=think, **extra)
+            leads = ""                # the step before this line
+            at = scene                # the screen that the line is about: what the model saw, or what its own steps have brought since
+            if self.live:
+                self.live.rest(False)
+            stream = self._listening(self.model.stream(system, text, image, earlier=earlier, think=think, **extra))
             if self._early or getattr(self.exact, "known", None):
                 stream = self._unless_reworded(stream)
             pending = None
@@ -2309,7 +2677,7 @@ class Agent:
             try:
                 if (not self.exact and not self._early and scene.window and hasattr(self.eyes, "scene")
                         and (self.live or self._waits_for or self.runner.deadline is not None or CONFIG.get("ZERODIVE_MESSAGE_MODEL"))):
-                    self.model.tick = self._observing(tick, scene.window.hwnd)
+                    self.model.tick = self._observing(tick, scene.window.hwnd, leaves=bool(self.live) and stale_replies < 2)
                 if self.live and image:
                     pending = self.live.observer
                     self.live.sent()
@@ -2328,6 +2696,8 @@ class Agent:
                         self._thought(own[1], began if wrote else None)
                         noted = True
                         prose = prose or _NO_COMMAND.format(own[1].strip()[:600])
+                        if known == "named":
+                            break                # its words come last, and the end of the stream can take a moment more
                         continue
                     try:
                         action = parse(line)
@@ -2349,8 +2719,15 @@ class Agent:
                     if action is None:
                         continue
                     # A check does nothing, and ends the reply when it fails. Reading and waiting take the screen as it is then.
-                    too_soon = known == "when" and action.verb not in ("when", "type", "read", "wait")       # before the moment has come, only what prepares or watches
-                    if known and action.verb != "expect" and (too_soon or action.verb not in ("read", "wait") and not self._still_there(action, scene)):
+                    too_soon = known == "when" and action.verb not in ("when", "type", "read", "wait") and not (      # before the moment has come, only what prepares or watches
+                        action.verb == "set" and action.target and (c := self._meant(action, scene)) and c.role in ("combobox", "edit", "spinner"))
+                    at = scene
+                    if known and action.verb not in ("expect", "read", "wait") and not too_soon and (known == "named" or not self._still_there(action, scene)):
+                        at = ahead.find(action, scene, lambda: self.eyes.scene(), self.runner._match_name, self.hands.sleep,
+                                        lambda name: self.runner.weighty(name) or bool(_SAVES.match(name) or _FOR_GOOD.match(name)), anywhere=leads in ("open", "focus"))
+                        if at:
+                            self._write(ahead=action.raw[:300])
+                    if known and action.verb != "expect" and (too_soon or not at):
                         self._write(dropped=action.raw[:300], reason="this may not follow before the moment has come" if too_soon else "its control is not as it was")
                         break
                     if self._early:
@@ -2456,29 +2833,29 @@ class Agent:
                         reason = ""
                         for case in action.cases:
                             step = case.then
-                            reason = rules.conflict(step, scene) or self._made_up(step, scene)
+                            reason = rules.conflict(step, at) or self._made_up(step, at)
                             if not reason and by_list and self._weighty(step, scene):
                                 reason = "Review the screen before preparing a final action."
                             if not reason and step.verb == "type" and rules.literal is not None:
                                 reason = "Use a separate type step for the user's exact quotation."
                             if not reason:
-                                reason = self._for_good(step, scene) or self._works_on_what(case, scene)
+                                reason = self._mixed_up(step, scene) or self._for_good(step, scene) or self._works_on_what(case, scene)
                             if reason:
                                 break
                         if reason:
                             self._write(blocked=action.raw, reason=reason)
                             note, failed, want_image = f"Plan held before any input. {reason}", True, True
                             break
-                    if reason := self._for_good(action, scene):
+                    if reason := self._mixed_up(action, at) or self._leftover(action, at) or self._unread(action, at, text, image) or self._for_good(action, at):
                         self._write(blocked=action.raw, reason=reason)
                         deep = True
                         note, failed, want_image = f"Not done yet: {action.raw}: {reason}", True, True
                         break
-                    if by_list and self._weighty(action, scene):
+                    if by_list and self._weighty(action, at):
                         self._write(blocked=action.raw, reason="a picture first")
                         note, want_image = f"Not done yet: {action.raw[:160]}. You had no picture for this step, and it may not be possible to take it back. Here is one: if all is as it should be, write the same line again.", True
                         break
-                    if action.verb == "when" and (reason := self._works_on_what(action, scene)):
+                    if action.verb == "when" and (reason := ". Also: ".join(x for x in (self._works_on_what(action, scene), self._any_of_them(action, scene)) if x)):
                         self._write(blocked=action.raw, reason=reason)
                         deep = self.runner.seen is not None and not self._early     # there is still time to think, and later there is none
                         note, failed, want_image = f"Not done yet: {action.raw}: {reason}", True, True
@@ -2494,12 +2871,12 @@ class Agent:
                             note = "The last observation was too early to retry. Nothing repeated. Check this newer screen first."
                             self._write(interrupted="early repeat")
                             break
-                        action, reason = (action, "") if action.cases else self._as_said(action, scene)
-                        action = self._no_enter(action, scene)
-                        reason = reason or rules.conflict(action.then or action, scene)
-                        if not reason and action.raw not in doubted and (reason := self._doubt(action, scene)):
+                        action, reason = (action, "") if action.cases else self._as_said(action, at)
+                        action = self._no_enter(action, at)
+                        reason = reason or rules.conflict(action.then or action, at)
+                        if not reason and action.raw not in doubted and (reason := self._doubt(action, at)):
                             doubted.add(action.raw)
-                        if not reason and (question := self._stranger(action, scene)):
+                        if not reason and (question := self._stranger(action, at) or self._guessed(action, at)):
                             answer = self._sure(question)
                             if answer is None:
                                 return
@@ -2586,6 +2963,17 @@ class Agent:
                         note = f"You wrote {action.raw[:200]}\nNothing was said to the user yet. {reason}"
                         self._write(held_done=action.raw[:200])
                         break
+                    if action.verb == "done" and proven and not acted and (reason := self._left_open(action.text, scene, latest, questioned)):
+                        settle = True
+                        note = f"You wrote {action.raw[:200]}\nNothing was said to the user yet. {reason}"
+                        self._write(held_done=action.raw[:200], reason=reason)
+                        break
+                    if action.verb == "done" and proven and (reason := self._unproven(spoken(action.text), text, image)):
+                        settle = True
+                        note = (f"You wrote {action.raw[:200]}\nNothing was said to the user yet. Someone who looked it over says: {reason}\n"
+                                "Check that on the screen now and put right what is wrong, without doing anything a second time that was right. If they are mistaken, write done again")
+                        self._thought(f"Before telling the user, still to be checked: {reason}")
+                        break
                     if action.verb == "done":
                         if proven and not checked and (self._pursuing or (self.out.actions or self.during) and _HANDS_BACK.search(action.text)):
                             # It likes to stop after one step, or to hand the next one back to the user.
@@ -2654,7 +3042,7 @@ class Agent:
                         self._write(ask=action.text, answer=answer)
                         acted, checked = True, False
                         break
-                    if action.verb == "click" and filled >= 3 and self._ends_form(action, scene) and (form := self.runner.form()):
+                    if action.verb == "click" and filled >= 3 and self._ends_form(action, at) and (form := self.runner.form()):
                         # Many fields at one go: one that was skipped or misread is easier to put right now than after it was saved.
                         filled, deep = 0, True
                         note = (f"Held back for one check: {action.raw[:120]}. This is what the whole form holds now:\n{form}\n"
@@ -2663,6 +3051,8 @@ class Agent:
                         self._write(checked_form=form)
                         break
                     acted = True
+                    if self.live and action.verb in ACTING:
+                        self.live.rest()
                     try:
                         result = self._do(action)
                     except Denied as e:
@@ -2690,9 +3080,11 @@ class Agent:
                     if action.verb in ACTING:
                         if not first:
                             first = action, result
+                        latest = at, action, result
                         uncertain.record(scene, point, result.status)
                         if result.go_on:
                             performed.add(action.verb)
+                            self._for_keeps |= self._keeps(action, at)
                             filled += action.verb in ("type", "set")
                         # The runner itself saw the window open or close. One click that the screen answered is enough for a one-click task.
                         one = action.verb in ONE_STEP and result.status == "ok" and self.out.actions == 1 and not self._pursuing
@@ -2726,12 +3118,17 @@ class Agent:
                             started = want_image = True
                             continue
                         told = result.tell
+                        deep = deep or self._thorough and "seems to refuse it" in result.note
                         want_image = result.after == "picture"
                         note = ("Check the result of the input on this new screen." if action.verb in ACTING else
                                 "Check whether the event happened. Waiting alone proves nothing.")
                         came = came or result.status == "ok" and (action.verb in ("when", "quick") or action.verb == "wait" and bool(action.text) and result.note.endswith(" appeared"))
-                        known = action.verb == "select" and result.status == "ok" or (action.verb in KNOWN and "\n" not in action.text and result.status == "ok" and not (result.look or result.after or result.tell)
-                                 and not self._pursuing and (came or not _CONDITION.search(self.task) or "when"))     # with a condition only what prepares or watches may follow
+                        plain_ok = result.status == "ok" and "\n" not in action.text and not (result.look or result.after or result.tell) and not self._pursuing
+                        free = came or not self._conditional        # with a condition only what prepares or watches may follow
+                        known = (action.verb == "select" and result.status == "ok" or plain_ok and action.until and free and "named"
+                                 or plain_ok and action.verb in KNOWN and not action.until and (free or "when")
+                                 or plain_ok and action.verb in ahead.LEADS and free and "named")
+                        leads = action.verb
                         if known:
                             continue
                         break
@@ -2769,6 +3166,14 @@ class Agent:
                     if self.live:
                         self.live.again()
                     continue
+            except Overtaken:
+                self._write(interrupted="another window before the reply")
+                stale_replies += 1
+                if pending:
+                    pending.wait_window(self.hands.sleep)
+                want_image, told, turns = True, before, turns - 1
+                note = "Another window came to the front before you answered. Use this new screen."
+                continue
             except IncompleteReply as e:
                 note = f"{e}. Only the recorded steps ran. Recheck the current state and send the next complete line only."
                 failed, settle = True, True
@@ -2801,9 +3206,13 @@ class Agent:
                         tokens_out=t.tokens_out, think=think, image=bool(image), image_why=why if image else "", earlier_images=len(earlier), wrote=wrote, goal=self.goal if self._pursuing else "", app=scene.window.exe if scene.window else "")
             if first and goes_round:
                 circles.did(scene, *first)
+                if first[0].verb == "click" and first[0].target and not first[0].more and not first[0].target.point:
+                    clicked = scene.by_id(first[0].target.id) if first[0].target.id is not None else None
+                    ground_covered.click(clicked.name if clicked else first[0].target.name or "", first[1])
                 ground_covered.did(self._pressed(wrote, scene))
             failures = failures + 1 if failed or not (acted or want_image or note) else 0
             line = wrote[-1] if wrote else ""
+            watched = line.startswith("wait")
             if self.live and wrote and not failed and all(re.match(r"(?:wait|when|look)\b", x) for x in wrote) and any(x != "look" for x in wrote) \
                     and time.perf_counter() - self.start < self.PATIENCE:
                 turns -= 1               # watching for something is no attempt that brought nothing
@@ -2817,6 +3226,33 @@ class Agent:
                 self.out.answer = self._lost(note)
                 return
         self.out.answer = f"I stopped after {turns} rounds without finishing."
+
+    def _left_open(self, answer: str, scene: Scene, latest: tuple | None, questioned: set[str]) -> str:
+        """What speaks against done on the screen that the model has just seen. Each reason counts once: then it has decided with that in mind."""
+        if not latest or self._in_game or _ADMITS.search(answer):
+            return ""
+        if (words := open_question(scene)) and "question" not in questioned and "?" not in answer:
+            questioned.add("question")
+            return (f'The app still asks: "{words}". Answer it the way the user wants and check what comes of it. If you do not know what they want, tell them in done that it asks this. '
+                    "If it is meant to stay open, write done again")
+        if self._refused[1] and "refused" not in questioned:
+            questioned.add("refused")
+            return (f'The program refused your last try ("{self._refused[0][:60]}"): "{self._refused[1][:160]}", and it has not gone through since. An entry or a request that was there before is not what the user asked for now, '
+                    "and may be about someone or something else. Find out who or what is meant at this moment and do it for that. If it cannot be done, say so in done")
+        if (undone := self._kept.undone(scene)) and "settings" not in questioned:
+            questioned.add("settings")
+            return f"{'; '.join(undone[:4])}. Put it right if the user wants it as you had set it. If it is meant to be so, write done again"
+        before, step, result = latest
+        if "step" in questioned or result.taken or wants_answer(self.task):
+            return ""
+        same = "nothing visible changed" in result.note and step.verb in ("click", "doubleclick") and not hides(scene) and not _QUIET.search(step.raw) \
+            and Runner._still(before) == Runner._still(scene)
+        c = before.by_id(step.target.id) if same and step.target and step.target.id is not None else None
+        if result.status == "weak" and same and not (c and _QUIET.search(c.name)):
+            questioned.add("step")
+            return (f"Your last step, {step.raw[:120]}, changed nothing on the screen. Look whether what the user asked for is really there. If so, write done again. "
+                    "If not, do it another way, or say in done what did not work")
+        return ""
 
     def _sure(self, question: str) -> str | None:
         """Ask before a click that fits nothing the user said. "": go ahead. None: they said no, and that is the end. Else what they said instead."""
@@ -3119,21 +3555,43 @@ class Agent:
             return ""
         return f"This model has too little room to read the screen. Set its context length to 8192 or more in {TITLES[provider]}, or choose another model."
 
-    def _observing(self, tick, hwnd):
-        """Poll between streamed tokens. Provider workers also call tick and must never read the desktop."""
+    _silent = False                      # the model has not written anything of this reply yet
+
+    def _listening(self, stream):
+        """The reply, and a note of when it begins."""
+        self._silent = True
+        try:
+            for piece in stream:
+                self._silent = False
+                yield piece
+        finally:
+            self._silent = False
+            stream.close()
+
+    def _observing(self, tick, hwnd, leaves=False):
+        """Poll between streamed tokens. Provider workers also call tick and must never read the desktop.
+        With `leaves` a request without a word yet is given up when another window has come to the front and stays there."""
         owner = threading.get_ident()
         due = time.perf_counter() + OBSERVE_INTERVAL
+        other = 0
 
         def sample_changes():
-            nonlocal due
+            nonlocal due, other
             tick()
             if threading.get_ident() != owner or time.perf_counter() < due or getattr(self.hands, "meddled", False):
                 return
             due = time.perf_counter() + OBSERVE_INTERVAL
-            if desktop.foreground() != hwnd:
+            front = desktop.foreground()
+            if front != hwnd:
+                if leaves and self._silent and front and front == other and desktop.pid_of(front) not in desktop.OWN_PIDS:
+                    raise Overtaken
+                other = front
                 return
+            other = 0
             scene = self.eyes.scene()
             if scene.window and scene.window.hwnd == hwnd:
+                if self.runner.put_back(scene):
+                    scene = self.eyes.scene()
                 self.runner.changes.observe(scene, time.perf_counter())
             due = time.perf_counter() + OBSERVE_INTERVAL
         return sample_changes
@@ -3144,22 +3602,22 @@ class Agent:
             return
         if (self.brief or self.runner.hurry) and not CONFIG.get("ZERODIVE_PLANNER_MODEL"):
             return
-        if self._planner_unavailable or self.runner.budget(2) < 2:
-            return
-        if not self._second:
-            spec = CONFIG.get("ZERODIVE_PLANNER_MODEL", "").strip()
-            twin = getattr(self.model, "twin", None)
-            if not spec and not twin:
-                return
+        if self.runner.budget(2) >= 2 and (second := self._beside()):
+            second.look(self.task, text, image if second.model.vision else "", self.out.actions, wrong,
+                        revision=self.runner.changes.place, deadline=self.runner.deadline)
+
+    def _beside(self) -> Second | None:
+        """The one who thinks beside the steps, on a connection of its own."""
+        spec = CONFIG.get("ZERODIVE_PLANNER_MODEL", "").strip()
+        twin = getattr(self.model, "twin", None)
+        if not self._second and not self._planner_unavailable and (spec or twin):
             try:
                 self._second = Second(Model(spec) if spec else twin(), self._write)
                 self.runner.doubts = self._second.doubts
             except (ModelError, ValueError, OSError) as exc:
                 self._planner_unavailable = True
                 self._write(second="unavailable", why=str(exc)[:200])
-                return
-        self._second.look(self.task, text, image if self._second.model.vision else "", self.out.actions, wrong,
-                          revision=self.runner.changes.place, deadline=self.runner.deadline)
+        return self._second
 
     def _prompt(self, task: str, scene: Scene, note: str, image: bool, earlier: bool = False, told: str = "") -> str:
         context, guidance = [], []
@@ -3193,6 +3651,22 @@ class Agent:
             guidance.append(f"The user does not want you to scroll {' or '.join(sorted(self.runner.allowed.barred))}.")
         if self._waits_for and not self._early:
             guidance.append(f'Tied to a moment or a condition: "{self._waits_for}". Do that part only once you see on the screen that it is so. Until then use the time: get everything ready so that a single step is left, check that this step will work on the right thing, and then watch for the moment with when and that step, with quick when it needs more than one check or step, or with wait 50.')
+        if wrong := self._points_wrong(scene):
+            guidance.append(wrong + ".")
+        if self._alike and not self._early and (alike := self._only_like_it(scene)):
+            guidance.append(alike)
+        if self._written and not (self._read_it or self._early):
+            guidance.append(f'"{self._written}": find and read that before you end, book, send or save anything, and note in your own words what it says and where. Never guess it. If it is nowhere, say so.')
+        if old := self._ticks.failed():
+            guidance.append(f"Still chosen from the try that was refused: {', '.join(json.dumps(x[:60], ensure_ascii=False) for x in old[:4])}. Choosing another one does not take it out. Click it again for that, unless it is wanted too.")
+        if self._useless:
+            guidance.append(self._useless)
+        if below := self._below(scene):
+            guidance.append(below)
+        if undone := self._kept.undone(scene):
+            guidance.append(f"No longer as you set it: {'; '.join(undone[:4])}. Unless you meant that, put it right before you wait, go on or write done.")
+        if pending := self._kept.pending(scene):
+            guidance.append(f'The program says "{pending}". What you changed may not count yet: see what it still needs, and check the result.')
         if self._stood and self._waits_for:
             context.append("On the first look at each page it already said, so this is not the event itself: " + " / ".join(json.dumps(x, ensure_ascii=False) for x in self._stood))
         if self.todo:
@@ -3249,7 +3723,7 @@ class Agent:
         if self.live and self.model.vision and scene.window:
             if timing := self.live.timing():
                 observation.append(timing)
-            guidance.append("Choose the next single input from this observation, or all known steps on controls that stay where they are. Verify the actual outcome before done."
+            guidance.append("Choose the next single input from this observation, or all known steps at once: on controls that stay where they are, or by exact name along a way you know. Verify the actual outcome before done."
                             + (" Every reply takes seconds: when the last preparation is clear, write it and the when line behind it in one reply, or both in one quick program." if self._waits_for and not self._early else ""))
         if getattr(scene, "taken", 0):
             observation.append(f"controls at +{scene.taken - self.start:.2f}s")
@@ -3281,7 +3755,8 @@ class Agent:
             image = self.runner.view.size
         lines = self._done_so_far()
         left = max(len(lines) - self.MOST_LINES, 0) // 20 * 20      # in blocks, so that the service can keep the rest in its cache
-        done = "\n".join(([f"({left} earlier steps are not shown)"] if left else []) + lines[left:])
+        older = digest(lines[:left], (ROOM // 4 if self.brief else ROOM) >> self._tight) if left else ""
+        done = "\n".join(([f"(the first {left} lines in short)\n{older}\n(the latest in full)"] if left else []) + lines[left:])
         chat = remember(self.chat, *(n >> self._tight for n in brief.CHAT) if self.brief else ()) if self.chat else ""
         return prompt_for(chat, task, done, note, screen, image,
                           goal if self._pursuing else "", "" if self._pursuing else goal, "\n".join(context), "\n".join(guidance),

@@ -21,11 +21,17 @@ class InputBlocked(Exception):
     """The system did not accept the input."""
 
 
+# Models write ctrl+comma as well as ctrl+,
+_SPELLED = {"comma": ",", "period": ".", "dot": ".", "slash": "/", "backslash": "\\", "semicolon": ";", "equals": "=", "equal": "=", "hyphen": "-", "dash": "-",
+            "leftbracket": "[", "rightbracket": "]", "backtick": "`", "apostrophe": "'"}
+
+
 def parse_combo(combo: str) -> list[int]:
     text = combo.strip().lower()
     parts = [p.strip() for p in text.split("+")] if text != "+" else ["plus"]
     if len(parts) > 1 and parts[-1] == "":  # "ctrl++"
         parts = [p for p in parts if p] + ["plus"]
+    parts = [p if p in keys.KEYS else _SPELLED.get(p, p) for p in parts]
     unknown = [p for p in parts if p not in keys.KEYS]
     if unknown or not parts:
         raise ValueError(f"unknown key {', '.join(unknown) or combo!r}")

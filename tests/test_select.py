@@ -388,6 +388,16 @@ def test_a_step_after_watching_is_not_held_up(make, monkeypatch):
     assert did == ['wait "Open" 5', "click #1"] and not any("tied to a moment" in x[0] for x in agent.model.asked)
 
 
+@pytest.mark.parametrize("task, moment", [
+    ("book the small room at ten. If that is gone, take the next free one", False), ("order the blue one, if it is sold out use the green one", False),
+    ("reserve seat 4. If not, choose seat 5", False), ("ask Ben along. If he can't come, invite Kim", False), ("if Ben can't come, tell Kim", True), ("watch the seat and if it is gone, press refresh", True), ("if the light turns red, press stop", True),
+    ("book it. If that is taken, take the next, but only after the bell rings", True)])
+def test_a_fallback_is_no_moment(make, task, moment):
+    agent = make()
+    agent.task = task
+    assert bool(agent._waits_for) == agent._conditional == moment
+
+
 @pytest.mark.parametrize("task", ["click the first button once more", "press the button until it says 5", "close that if you can"])
 def test_no_moment(make, task):
     agent = make()
@@ -706,7 +716,7 @@ def test_once_the_words_waited_for_are_there_the_steps_follow_each_other(make, m
 def test_its_own_words_stay_in_front_of_it(make, monkeypatch):
     agent = make("# The draft is saved, button 1 closes it\nclick #1\n", 'done "Pressed it."\n', 'done "Pressed it."\n')
     did = steps(agent, monkeypatch)
-    monkeypatch.setattr(type(agent), "live", property(lambda self: SimpleNamespace(**{n: lambda *a, **k: "" for n in ("timing", "observe", "sent", "again", "close")}, observer=None),
+    monkeypatch.setattr(type(agent), "live", property(lambda self: SimpleNamespace(**{n: lambda *a, **k: "" for n in ("timing", "observe", "sent", "again", "close", "rest")}, observer=None),
                                                       lambda self, value: None), raising=False)
     agent.model.vision = False
     agent.run("press button 1")
@@ -740,6 +750,9 @@ def test_enter_belongs_to_the_text_before_it(make, monkeypatch):
     assert not agent._still_there(parse("press enter"), scene)
     field.role, agent.out.history = "edit", ["click #1  -> ok"]
     assert not agent._still_there(parse("press enter"), scene)
+    assert not agent._still_there(parse('type "Oslo"'), scene)
+    agent.out.history = ['click #1  -> ok at +1.00s: the cursor is in edit "City"']
+    assert agent._still_there(parse('type "Oslo"'), scene) and not agent._still_there(parse('type "Oslo\\n"'), scene)
 
 
 def test_a_form_that_was_opened_anew_is_filled_in_again(make):

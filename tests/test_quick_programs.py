@@ -64,6 +64,130 @@ def world(page, monkeypatch):
     return w
 
 
+# --- what could go wrong is said before it runs -------------------------------------------------
+TASK = "As soon as the blue team is ready, start the relay run. Leave the long jump alone."
+
+
+@pytest.fixture
+def relay(world):
+    """Start works on the run that is chosen on the left, and its name does not say so."""
+    world.r.task, world.r.moment = TASK, "As soon as the blue team is ready"
+    world.news = ""
+    world.frame = lambda: [control(1, "text", "Selected: Relay run", (0, 0, 90, 20)), control(2, "button", "Start", (0, 30, 80, 50)),
+                           *([control(3, "text", world.news, (0, 60, 90, 80))] if world.news else [])]
+    world.r.seen = world.r.eyes.scene()
+    return world
+
+
+@pytest.mark.parametrize("check, why", [
+    ('says("ready") or says("blue")', "any line that has just"),
+    ('any(says(w) for w in ["ready", "blue", "team"])', "any line that has just"),
+    ('says("Blue team ready")', "does not say what it works on")])
+def test_a_check_that_fits_other_events_too_is_sent_back_once(relay, check, why):
+    body = f"def now():\n    return {check}\nif until(now, 5):\n    final('Start', now)"
+    relay.news = "Blue team ready"
+    first = relay.go(body)
+    assert first.status == "fail" and why in first.note and not relay.did
+    assert relay.go(body).status == "ok" and len(relay.did) == 1           # asked once: it may have its reasons
+
+
+@pytest.mark.parametrize("body", [
+    "def chosen():\n    return says('Selected: Relay run')\ndef now():\n    return says('Blue team ready') and chosen()\nif until(now, 5):\n    final('Start', now)",
+    "now = lambda: says('Blue team ready') and text(1) == 'Selected: Relay run'\nif until(now, 5):\n    final('Start', now)",
+    "if until(lambda: says('Done') or says('Finished') or says('Blue team ready'), 5):\n    final('Start', lambda: says('Blue team ready') and says('Relay run'))"])
+def test_a_check_that_names_the_event_and_the_thing_runs_at_once(relay, body):
+    relay.news = "Blue team ready"
+    assert relay.go(body).status == "ok" and len(relay.did) == 1
+
+
+def laundry(heat="40", rinse="on", free=True):
+    return lambda: [control(1, "text", "Heat", (0, 0, 50, 20)), control(2, "combobox", "Heat", (60, 0, 100, 20), value=heat),
+                    control(3, "checkbox", "Extra rinse", (0, 30, 100, 50), state=rinse), control(4, "button", "Start", (0, 60, 80, 80), enabled=free)]
+
+
+READY = "def go():\n    b = find('Start', role='button')\n    return b and b.enabled and text('Heat') == '30' and text('Extra rinse') == 'on'\n"
+
+
+def test_a_setting_reads_as_it_stands(world):
+    world.frame = laundry("30")
+    out = world.go(READY + "note(text('Heat'), text('Extra rinse'), go())")
+    assert "30" in out.note and "on" in out.note and "True" in out.note
+
+
+@pytest.mark.parametrize("body", [READY, "def go():\n    h = find('Heat', role='combobox')\n    return h and h.value == '30'\n"])
+def test_waiting_for_a_setting_that_stands_another_way_is_given_up(world, body):
+    world.frame = laundry()
+    out = world.go(body + "if until(go, 9):\n    note('came')")
+    assert out.status == "fail" and "== '30'" in out.note and 'reads "40"' in out.note and world.time < 5
+
+
+def test_waiting_for_the_event_goes_on(world):
+    world.frame = laundry("30", free=False)
+    out = world.go(READY + "if until(go, 9):\n    final('Start', go)")
+    assert out.status == "ok" and world.time >= 8.9 and "NOT pressed" in out.note and "Start" in out.note
+
+
+def test_the_row_has_all_its_words(world):
+    world.frame = lambda: [c for k, (dish, state) in enumerate([("Soup", "ready"), ("Fish", "ready"), ("Cake", "cooking")]) for c in (
+        control(3 * k + 1, "text", dish, (0, 60 * k, 90, 60 * k + 20)), control(3 * k + 2, "text", state, (0, 60 * k + 22, 90, 60 * k + 40)),
+        control(3 * k + 3, "button", "Serve", (300, 60 * k + 8, 380, 60 * k + 34)))]
+    out = world.go("note(find('Serve', by='Soup').row, '|', find('Serve', by='Cake').row)")
+    assert "Soup ready" in out.note and "Cake cooking" in out.note
+
+
+def test_a_program_that_only_lists_the_screen_is_not_run(world):
+    out = world.go("note(str([(c.name, c.role) for c in ui()]))")
+    assert out.status == "fail" and "in front of you" in out.note
+    assert world.go("note(number('Price:') * 2)").status == "ok"
+
+
+@pytest.mark.parametrize("button, old, new, again", [("Choose Long hall", "Long hall", "Kitchen", 1), ("Add Long hall", "Long hall", "Kitchen", 0),
+                                                     ("Choose Long hall", "Long hall", "", 0), ("Choose room", "Long hall", "Kitchen", 0)])
+def test_what_the_program_chose_instead_is_put_back_at_once(world, button, old, new, again):
+    r, clicks = world.r, []
+    r.keeps, r._made, r._maker, r._spots = True, {("text", old)}, ("button", button), {("text", old): (0, 200, 90, 220)}
+    world.frame = lambda: rows("50", control(6, "button", button, (0, 230, 90, 250)), *([control(7, "text", n, (0, 200, 90, 220))] if (n := old if world.time < 2 or clicks else new) else []))
+    run = r.run
+    r.run = lambda a: clicks.append(r.seen.by_id(a.target.id).name) or Result("ok", "clicked") if a.verb == "click" else run(a)
+    out = world.go("until(lambda: says('Bell rings'), 4)")
+    assert len(clicks) == again and (out.status == "ok") == bool(again)
+    assert bool(r.put) == bool(again)
+
+
+def test_a_check_that_looks_for_what_stands_on_another_screen_is_given_up(world):
+    world.r.task, world.r.known = "if Ann Berg cancels, call Bo", {"ann berg", "bo"}
+    body = "until(lambda: any('Cancelled' in x.row for x in ui('Ann Berg')), 9)"
+    out = world.go(body)
+    assert out.status == "fail" and '"Ann Berg" is not on this screen' in out.note and world.time < 6
+    assert "not on this screen" not in world.go(body).note          # it may be meant to come up here
+
+
+@pytest.mark.parametrize("line, ends", [("Applause for Priya, her talk is over", True), ("Tomas has finished his talk", False), ("Coffee is ready", False)])
+def test_the_event_in_other_words_ends_the_wait_once(world, line, ends):
+    world.r.moment = "as soon as Priya has finished her talk"
+    world.frame = lambda: rows("50", *([control(6, "text", line, (0, 200, 300, 220))] if world.time > 2 else []))
+    body = "until(lambda: says('Priya has finished her talk'), 6)\nnote('waited in vain')"
+    out = world.go(body)
+    assert (out.status == "fail" and line in out.note and world.time < 3) == ends and ("waited in vain" in out.note) != ends
+    world.time = 0
+    world.r.seen = world.r.eyes.scene()
+    assert "waited in vain" in world.go(body).note                 # said once for the same line
+
+
+def test_a_wait_that_sees_the_event_itself_goes_on(world):
+    world.r.moment = "as soon as Priya has finished her talk"
+    world.frame = lambda: rows("50", *([control(6, "text", "Priya has finished her talk", (0, 200, 300, 220))] if world.time > 2 else []))
+    assert "seen" in world.go("if until(lambda: says('Priya has finished'), 6):\n    note('seen')").note
+
+
+@pytest.mark.parametrize("body", ["until(lambda: says('Bell rings'), 9)", "sleep(9)"])
+def test_a_waiting_program_ends_when_what_was_prepared_is_gone(world, body):
+    world.r._made = {("text", "Chosen: Long hall")}
+    world.frame = lambda: rows("50", control(9, "text", "Chosen: Long hall" if world.time < 2 else "Chosen: Kitchen", (0, 200, 90, 220)))
+    out = world.go(body)
+    assert out.status == "fail" and "Chosen: Long hall" in out.note and world.time < 3
+
+
 # --- reading the program ---------------------------------------------------------------------
 def test_a_program_is_one_action_up_to_its_end():
     lines = list(whole(["# buy it", "quick 40s:", "```python", "x = 1", "if x:", '    click("Go")', "```", "end", 'done "ok"']))

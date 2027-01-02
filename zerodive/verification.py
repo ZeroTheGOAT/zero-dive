@@ -93,10 +93,18 @@ def positive_phrase(want: str, text: str) -> bool:
     return False
 
 
+_MARKS = dict.fromkeys((0x200E, 0x200F, 0x061C, *range(0x202A, 0x202F), *range(0x2066, 0x206A)))
+
+
+def unmarked(s: str) -> str:
+    """Without the invisible marks for the writing direction. Windows puts them into its dates, and nobody types them."""
+    return s if s.isascii() else s.translate(_MARKS)
+
+
 def matches_state(want: str, name: str, value: str, state: str) -> bool:
     """Equality is different from an explicit 'contains' search."""
-    expected = " ".join(want.casefold().split())
-    actual = " ".join((value or name).casefold().split())
+    expected = " ".join(unmarked(want).casefold().split())
+    actual = " ".join(unmarked(value or name).casefold().split())
     if not expected:
         return not actual
     if same_value(expected, actual) or expected in state.casefold().split():

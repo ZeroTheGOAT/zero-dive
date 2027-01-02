@@ -64,6 +64,116 @@ def test_two_of_the_same_name_are_not_guessed():
     assert ground.spelled("open", Scene(None, rows("Budget", "Report"))) is None
 
 
+@pytest.mark.parametrize("task, names, found", [
+    ("Cancel the travel photos of Dana", ["Travel tips", "Dana, 4 pages"], ("travel photos", "Travel tips")),
+    ("Cancel the travel photos of Dana", ["Travel photos", "Dana, 180 pages"], None),
+    ("Cancel the travel photo of Dana", ["Travel photos, list"], None),
+    ("Dana prints the travel photos by mistake, cancel that", ["Team photos", "Dana, 2 pages"], ("travel photos", "Team photos")),
+    ("Cancel the latest order", ["Blue order"], None),
+    ("Please cancel order 5", ["Large order 5"], None),
+    ("Remove Runa Lind from the list", ["Runa Lindqvist", "Yearly"], ("Runa Lind", "Runa Lindqvist")),
+    ("Remove Runa Lind from the list", ["Runah Lind", "Yearly"], ("Runa Lind", "Runah Lind")),
+    ("Remove Runa Lind from the list", ["Runa Lind", "Monthly"], None),
+    ("Remove order 5 and keep the rest", ["Large order 5"], None),
+    ("Book court 2 tomorrow", ["Court 2", "free today"], None),
+    ("Delete the mail Anna sent", ["Mail from Anna"], None)])
+def test_an_entry_that_only_begins_like_the_one_in_the_request_is_noticed(task, names, found):
+    assert ground.other_name(task, names) == found
+
+
+@pytest.mark.parametrize("task, names, found", [
+    ("Open B12 Long hall at noon", ["B14 · Long hall"], ("B12 Long hall", "B14 · Long hall")),
+    ("Open B12 Long hall at noon", ["B12 · Long hall"], None), ("Open B12 Long hall at noon", ["B14 · Kitchen"], None),
+    ("Move B14 and B12 Long hall", ["B14 · Long hall"], None), ("Lock room 12", ["Room 14, first floor"], ("room 12", "Room 14, first floor")),
+    ("Book 2 seats", ["4 seats left"], None), ("Book it at 18:00", ["Opens 17:00"], None), ("Lock room 12", ["Floor 3"], None)])
+def test_another_number_with_the_same_words_is_noticed(task, names, found):
+    assert ground.other_code(task, names) == found
+
+
+def test_a_button_beside_another_number_is_held_and_told_beforehand(make):  # noqa: F811
+    doors = lambda: [control(1, "button", "Open", (20, 20, 100, 60)), control(2, "text", "B14 · Long hall", (120, 25, 300, 50)),
+                     control(3, "button", "Choose B12 · Long hall", (20, 200, 300, 230)), control(4, "button", "Choose B14 · Long hall", (20, 240, 300, 270))]
+    a = make("click #1\nlook\n", "click #3\nlook\n", 'done "ok"\n', 'done "ok"\n', controls=doors())
+    a.run("Open B12 Long hall")
+    assert all('#3 "Choose B12 · Long hall"' in asked[0] for asked in a.model.asked[:2])
+    assert not any(line.startswith("click #1") for line in a.out.history) and any(line.startswith("click #3") for line in a.out.history)
+    right = doors()
+    right[1].name = "B12 · Long hall"
+    a = make("click #1\nlook\n", 'done "ok"\n', 'done "ok"\n', controls=right)
+    a.run("Open B12 Long hall")
+    assert any(line.startswith("click #1") for line in a.out.history)
+
+
+def test_choosing_what_a_button_works_on_is_preparation(make):  # noqa: F811
+    doors = [control(1, "button", "Open", (20, 20, 100, 60)), control(2, "text", "B14 · Long hall", (120, 25, 300, 50)),
+             control(3, "button", "Load B12 · Long hall", (20, 200, 300, 230))]
+    a = make("click #3\nlook\n", 'done "ok"\n', 'done "ok"\n', 'done "ok"\n', controls=doors)
+    a.run("Open B12 Long hall as soon as the bell rings")
+    assert any(line.startswith("click #3") for line in a.out.history) and "tied to a moment: " not in a.model.asked[1][0].split("Not executed")[-1][:200]
+
+
+def queue(*names):
+    """Rows of a name over a small line, each with the same button."""
+    from zerodive.eyes import Control
+    out = []
+    for k, (name, who) in enumerate(names):
+        top, n = 100 + 80 * k, 3 * k
+        out += [Control(n + 1, "text", name, (100, top, 300, top + 20)), Control(n + 2, "text", who, (100, top + 24, 260, top + 42)),
+                Control(n + 3, "button", "Cancel", (800, top + 8, 880, top + 36))]
+    return out
+
+
+def test_a_step_for_good_on_a_similar_name_waits_until_the_right_one_was_looked_for(make, monkeypatch):  # noqa: F811
+    monkeypatch.setattr(agent_module, "LOOKS_FOR", 0.3)
+    rows = queue(("Rota", "Ines"), ("Garden plan", "Marek"), ("Travel tips", "Dana"))
+    a = make("click #9\nlook\n", "click #9\nlook\n", "scroll down\nlook\n", "click #9\nlook\n", 'done "ok"\n', controls=rows)
+    a.run("Cancel the travel photos")
+    assert 'The request says "travel photos"' in a.model.asked[1][0] and 'when "travel photos" click "Cancel" by "travel photos"' in a.model.asked[1][0]
+    assert "another entry" in a.model.asked[2][0] and sum(line.startswith("click") for line in a.out.history) == 1
+
+
+def test_a_short_wait_is_no_search_for_the_right_one(make, monkeypatch):  # noqa: F811
+    rows = queue(("Rota", "Ines"), ("Garden plan", "Marek"), ("Travel tips", "Dana"))
+    replies = ["click #9\nlook\n", "wait 30\n", "click #9\nlook\n", 'done "ok"\n', 'done "ok"\n']
+    monkeypatch.setattr(agent_module, "LOOKS_FOR", 0.3)
+    a = make(*replies, controls=rows)
+    a.run("Cancel the travel photos")
+    assert not any(line.startswith("click") for line in a.out.history)
+    monkeypatch.setattr(agent_module, "LOOKS_FOR", 0.0)
+    a = make(*replies, controls=rows)
+    a.run("Cancel the travel photos")
+    assert sum(line.startswith("click") for line in a.out.history) == 1
+
+
+def test_it_looks_out_for_the_right_one_itself_when_the_model_insists(make):  # noqa: F811
+    before, after = queue(("Rota", "Ines"), ("Travel tips", "Dana")), queue(("Travel photos", "Dana"), ("Rota", "Ines"), ("Travel tips", "Dana"))
+    a = make("click #6\nlook\n", "click #6\nlook\n", "click #3\nlook\n", 'done "ok"\n', 'done "ok"\n', controls=before)
+    look = a.runner.look
+
+    def later():
+        scene = look()
+        if len(a.model.asked) >= 2 and any(a._told_names.values()) and max(len(t) for t in a._told_names.values()) >= 2:
+            scene.controls[:] = after
+        return scene
+    a.runner.look = later
+    a.run("Cancel the travel photos")
+    assert '"Travel photos" has come up just now' in a.model.asked[2][0] and a.out.actions == 1
+
+
+def test_the_right_name_is_not_asked_about(make):  # noqa: F811
+    rows = queue(("Rota", "Ines"), ("Travel photos", "Dana"), ("Travel tips", "Dana"))
+    a = make("click #6\nlook\n", 'done "ok"\n', controls=rows)
+    a.run("Cancel the travel photos")
+    assert "another entry" not in a.model.asked[1][0] and a.out.actions == 1
+
+
+def test_it_is_told_where_the_right_one_is(make):  # noqa: F811
+    rows = queue(("Rota", "Ines"), ("Travel photos", "Dana"), ("Travel tips", "Dana"))
+    a = make("click #9\nlook\n", 'done "ok"\n', controls=rows)
+    a.run("Cancel the travel photos")
+    assert '#4 is called "Travel photos"' in a.model.asked[1][0] and a.out.actions == 0
+
+
 def test_a_click_by_name_needs_no_model(make):  # noqa: F811
     a = make(controls=[control(1, "button", "Log in"), control(2, "link", "Sixshot", (10, 90, 90, 120))])
     done = did(a)

@@ -2,9 +2,9 @@
 import threading
 import time
 
-from test_goal import FakeModel, make  # noqa: F401 - make is a fixture
+from test_goal import FakeModel, control, make  # noqa: F401 - make is a fixture
 from zerodive.models import ModelError
-from zerodive.second import Second
+from zerodive.second import AUDIT, Second
 
 LONG = "Open the shop page, find the blue lamp that costs less than twenty euros, put two of them into the basket and tell me what the total is"
 
@@ -91,6 +91,44 @@ def test_the_steps_do_not_wait_and_get_the_notes(make):  # noqa: F811
     assert out.answer == "It is 30 euros." and until(lambda: beside.closed)
     assert "two lamps, not one" not in a.model.asked[1][0] and "two lamps, not one" in a.model.asked[2][0]
     assert a._second is None
+
+
+def audited(make, verdict, *replies, task="Send the offer to Ines"):  # noqa: F811
+    a = make(*replies, controls=[control(1, "button", "Send offer"), control(2, "button", "Show details")])
+    beside = Slow(*verdict)
+    beside.go.set()
+    a.model.twin = lambda: beside
+    return a, beside, a.run(task)
+
+
+def test_before_it_says_done_someone_looks_over_what_cannot_be_taken_back(make):  # noqa: F811
+    a, beside, out = audited(make, ["open\nIt went to Ines Roth, not to Ines Dahl.\n"], 'click "Send offer"\nlook\n', 'done "Sent."\n', 'done "Sent, but to the wrong Ines."\n')
+    assert out.answer == "Sent, but to the wrong Ines." and "not to Ines Dahl" in a.model.asked[2][0] and beside.systems == [AUDIT]
+
+
+def test_what_is_proven_is_said_at_once(make):  # noqa: F811
+    a, beside, out = audited(make, ["proven\n"], 'click "Send offer"\nlook\n', 'done "Sent."\n')
+    assert out.answer == "Sent." and out.calls == 2 and beside.systems == [AUDIT]
+
+
+def test_a_failing_look_over_does_not_hold_it_up(make):  # noqa: F811
+    assert audited(make, [ModelError("busy")], 'click "Send offer"\nlook\n', 'done "Sent."\n')[2].answer == "Sent."
+
+
+def test_what_can_be_taken_back_needs_no_look_over(make):  # noqa: F811
+    a, beside, out = audited(make, [], 'click "Show details"\nlook\n', 'done "Here they are."\n', task="Show the details of it")
+    assert out.answer == "Here they are." and beside.systems == []
+
+
+def test_what_had_to_wait_for_its_moment_is_looked_over_too(make):  # noqa: F811
+    a, beside, out = audited(make, ["proven\n"], 'click "Show details"\nlook\n', *['done "Shown."\n'] * 3, task="When the blue lamp is on, show the details")
+    assert out.answer == "Shown." and beside.systems == [AUDIT]
+
+
+def test_a_look_over_that_takes_too_long_is_given_up():
+    model = Slow("open\nlate")
+    began = time.perf_counter()
+    assert Second(model).audit("", "", "Done.", limit=0.1) == "" and time.perf_counter() - began < 1
 
 
 def test_a_short_request_gets_none(make):  # noqa: F811
