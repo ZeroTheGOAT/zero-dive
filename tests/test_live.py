@@ -153,6 +153,101 @@ def test_a_button_with_consequences_waits_for_a_look(visual, monkeypatch, name):
     assert done == ['type #3 "Asha"']
 
 
+WAY = 'click #1\nclick "View"\nset "Compact rows" on\n'
+
+
+def menu(controls):
+    """What the first step brings up."""
+    return controls + [control(50, "menuitem", "View", (300, 300, 400, 330)), control(51, "checkbox", "Compact rows", (300, 340, 400, 370))]
+
+
+def test_a_way_that_is_known_needs_one_look(visual):
+    """A menu, an entry in it and a switch behind that: the model wrote all three before any of them was there."""
+    assert known_steps(visual, WAY, menu, task="make the rows compact") == WAY.strip().split("\n")
+    assert known_steps(visual, 'press ctrl+comma\nclick "View"\ntype "Name" "Asha"\n', lambda c: menu(c) + [control(52, "edit", "Name", (300, 380, 400, 410))]) == [
+        "press ctrl+comma", 'click "View"', 'type "Name" "Asha"']
+
+
+@pytest.mark.parametrize("after", [
+    lambda controls: controls,                                                                       # it did not come up
+    lambda controls: controls + [control(50, "menuitem", "View as list", (300, 300, 400, 330))],     # only part of the name
+    lambda controls: menu(controls) + [control(52, "button", "View", (500, 300, 600, 330))],         # two of them
+    lambda controls: controls + [replace(control(50, "menuitem", "View", (300, 300, 400, 330)), enabled=False)],
+    lambda controls: controls + [replace(control(50, "treeitem", "View", (300, 300, 400, 330)), state="expanded")],       # a click would fold it up
+    lambda controls: controls + [replace(control(50, "checkbox", "View", (300, 300, 400, 330)), state="on")],             # or turn it off
+    lambda controls: controls + [control(50, "text", "View", (300, 300, 400, 330))],
+])
+def test_a_step_written_ahead_needs_the_one_control_with_that_name(visual, after):
+    assert known_steps(visual, WAY, after, task="make the rows compact") == ["click #1"]
+
+
+@pytest.mark.parametrize("name", ["Send", "Delete", "Save", "Pay now", "OK", "Yes", "Next", "Continue", "Don't save", "Close", "Cancel order 4"])
+def test_what_answers_or_commits_is_never_done_ahead(visual, name):
+    after = lambda controls: controls + [control(50, "button", name, (300, 300, 400, 330))]
+    assert known_steps(visual, f'click #1\nclick "{name}"\n', after, task="go on with it") == ["click #1"]
+
+
+@pytest.mark.parametrize("reply, task, left", [
+    (WAY, "when the light turns green make the rows compact", ()),                       # the moment has to be seen first
+    (WAY, "make the rows compact", [Result("weak", "nothing visible changed")]),         # the way in did not open
+    (WAY, "make the rows compact", [Result("ok", "clicked by sight", after="picture")]),
+    ('press ctrl+comma\nclick #2\n', "open it", ()),                                     # a number is from the screen before
+    ('click #1\ntype "View" "Asha\\n"\n', "fill it in", ()),
+    ('click #1\ndone "The rows are compact."\n', "make the rows compact", ())])
+def test_what_is_not_written_ahead(visual, reply, task, left):
+    assert known_steps(visual, reply, menu, task=task, results=left) == [reply.split("\n")[0]]
+
+
+def test_a_step_written_ahead_stays_in_the_program(visual, monkeypatch):
+    """A click can open another program. What has the right name there is not what the model meant. After open that is where it has to be."""
+    for first, count in (("click #1", 1), ('open "Notes"', 2)):
+        agent, done = visual(f'{first}\nclick "View"\n', 'done "ok"\n'), []
+        scene = agent.runner.look()
+        agent.eyes.scene = lambda: scene
+        other = Scene(replace(scene.window, hwnd=7, pid=70, title="Other"), menu([]))
+
+        def execute(action):
+            done.append(action.raw)
+            agent.eyes.scene = lambda: other
+            return Result("ok", "now in front")
+        agent.runner.run = execute
+        agent.run("show it")
+        assert len(done) == count, first
+
+
+def test_a_step_written_ahead_waits_for_its_control_to_rest(visual, monkeypatch):
+    """A menu that is still sliding in. The click has to go where the entry ends up."""
+    from zerodive import ahead
+    monkeypatch.setattr(ahead, "time", SimpleNamespace(perf_counter=lambda c=iter(range(100)): next(c) / 50))
+    places = iter([300, 320, 340, 340, 340])
+    scene = visual().runner.look()
+    look = lambda: Scene(scene.window, [control(50, "menuitem", "View", (next(places), 300, 400, 330))])
+    from zerodive.runner import Runner
+    agent = visual()
+    found = ahead.find(parse('click "View"'), scene, look, agent.runner._match_name, lambda s: None, Runner.weighty)
+    assert found.controls[0].rect[0] == 340 and next(places) == 340
+
+
+@pytest.mark.parametrize("since, changed, least, most", [
+    (3.0, False, 0.2, 0.7),          # the same screen all the time while the model wrote: the control is not on its way
+    (3.0, True, 1.9, 2.4),           # something has moved, so it may still come
+    (0.0, False, 1.9, 2.4)])         # a step has only just run
+def test_a_name_that_is_not_there_is_told_soon(make, monkeypatch, since, changed, least, most):
+    from zerodive import runner as module
+    from zerodive.result import Miss
+    now = [100.0]
+    monkeypatch.setattr(module, "time", SimpleNamespace(perf_counter=lambda: now[0]))
+    runner = make().runner
+    runner.hands.sleep = lambda s: now.__setitem__(0, now[0] + s)
+    runner.look()
+    runner.seen.taken, runner._ran = 97.0, 100 - since
+    shown = Scene(runner.seen.window, runner.seen.controls + [control(50, "text", "Loading the rest")]) if changed else runner.seen
+    runner.eyes.scene = lambda *a: shown
+    with pytest.raises(Miss):
+        runner.find(parse('click "Report"').target)
+    assert least <= now[0] - 100 <= most
+
+
 def test_a_step_that_did_not_work_ends_the_row(visual):
     assert known_steps(visual, KEYS, results=[Result("weak", "nothing visible changed")]) == ["click #1"]
 
@@ -216,7 +311,7 @@ def test_watch_wakes_on_change_and_discards_following_input(visual, monkeypatch)
     agent.eyes.scene = lambda: agent.runner.look()
     agent.runner.run = lambda a: pytest.fail("executed a blind delay or its following line")
     out = agent.run("observe the panel for changes")
-    assert out.answer == "Checked" and now[0] == pytest.approx(2 + live.INTERVAL + 3 * 0.15)      # three more looks tell a change from a slow video
+    assert out.answer == "Checked" and now[0] == pytest.approx(2 + live.LOOK + 3 * 0.15)      # three more looks tell a change from a slow video
     assert [image for _, image, _ in agent.model.asked] == [True, True]
 
 
@@ -370,7 +465,111 @@ def test_local_clock_continues_between_turns(monkeypatch):
     finally:
         feed.close()
     assert not observer.worker.is_alive()
-    assert times[4] - times[0] == pytest.approx(4 / 3, abs=0.12)
+    assert times[4] - times[0] == pytest.approx(4 * live.LOOK, abs=0.12)
+
+
+def square(at, size=(90, 160)):
+    rgb = np.zeros((*size, 3), np.uint8)
+    if at is not None:
+        rgb[20:50, at:at + 30] = 255
+    return rgb
+
+
+def filmed(*places):
+    film = live.Film()
+    for n, at in enumerate(places):
+        film.add(n * live.LOOK, square(at), live.sample(square(at)))
+    return film
+
+
+def test_a_film_keeps_what_moved_and_nothing_else():
+    first, last = live.sample(square(0)), live.sample(square(120))
+    assert not filmed(0, 0, 0).between(first, first)                     # it stood still
+    assert not filmed(0, 0, 120, 120).between(first, last)               # it changed once: before and after are both sent anyway
+    assert len(filmed(0, 40, 80, 120).between(first, last)) == 2         # where it was on the way
+    assert len(filmed(0, 40, 0).between(first, first)) == 1              # it came up and went again
+    ago = [a for a, _ in filmed(*range(0, 120, 2)).between(first, last)]
+    assert len(ago) == 3 and ago == sorted(ago, reverse=True)            # a long way in three pictures, oldest first
+
+
+def test_a_film_stays_small():
+    film = filmed(*[n * 7 % 120 for n in range(300)])
+    assert len(film.stills) <= film.KEPT
+    film.add(99, np.zeros((2160, 3840, 3), np.uint8), np.zeros((135, 240, 3), np.int16))
+    assert max(film.stills[-1].picture.shape) <= film.EDGE
+
+
+@pytest.mark.parametrize("first, shown", [("wait 20\n", 1), ("look\n", 0)])
+def test_what_moved_during_a_wait_is_shown_to_the_model(visual, monkeypatch, first, shown):
+    """A message that came and went again. After a wait the model gets a small picture of it, in front of the screen as it is now."""
+    agent = visual(first, 'done "It said hello."\n')
+    sent = agent.model.stream
+
+    def stream(*args, **kwargs):
+        if not agent.model.asked:
+            for at in (None, 60, None):
+                agent.live.observer.film.add(time.perf_counter(), square(at), live.sample(square(at)))
+        yield from sent(*args, **kwargs)
+    agent.model.stream = stream
+    monkeypatch.setattr(live.LiveVision, "wait_for_change", lambda self, *a, **k: None)
+    monkeypatch.setattr(live.PendingFrame, "stale", lambda self, *a: "")
+    agent.runner.changes.observe = lambda *a: None
+    agent.eyes.scene = lambda: agent.runner.look()
+    agent.run("tell me what the message says")
+    earlier = agent.model.asked[1][2]
+    assert len(earlier) == shown and all("In between" in words for words, _ in earlier)
+    assert ("came up and went again" in agent.model.asked[1][0]) == bool(shown)
+
+
+def test_looks_come_faster_only_while_a_task_watches(monkeypatch):
+    monkeypatch.setattr(live.desktop, "foreground", lambda: 1)
+    monkeypatch.setattr(live.desktop, "frame_rect", lambda h: (0, 0, 160, 90))
+    stream = SimpleNamespace(worker=threading.current_thread(), frame=None, watcher=None)
+    window, view = SimpleNamespace(hwnd=1, rect=(0, 0, 160, 90)), SimpleNamespace(rect=(0, 0, 160, 90), image=square(0))
+    feed = live.LiveVision()
+    feed.observe(SimpleNamespace(foreground_stream=stream), window, view)
+    assert stream.watcher
+    stream.watcher(1, (0, 0, 160, 90), 1.0, square(40), live.sample(square(40)))
+    stream.watcher(2, (0, 0, 160, 90), 1.1, square(80), live.sample(square(80)))      # another window is not part of it
+    assert len(feed.observer.film.stills) == 1
+    feed.rest()
+    assert not stream.watcher                # a step runs
+    feed.rest(False)
+    assert stream.watcher
+    feed.close()
+    assert not stream.watcher
+
+
+@pytest.mark.parametrize("front", [2, 1])
+def test_a_request_about_a_window_that_is_gone_is_given_up_before_the_first_word(visual, monkeypatch, front):
+    from zerodive import agent as module
+    monkeypatch.setattr(module, "OBSERVE_INTERVAL", 0)
+    monkeypatch.setattr(live.PendingFrame, "wait_window", lambda self, sleep: None)
+    agent = visual('click #1\n', 'done "Ready"\n')
+    agent.eyes.scene = lambda: agent.runner.look()
+    answer, closed, now = agent.model.stream, [], [1]
+    monkeypatch.setattr(module.desktop, "foreground", lambda: now[0])
+    monkeypatch.setattr(module.desktop, "pid_of", lambda hwnd: 5)
+
+    def slow(*args, **kwargs):
+        reply = answer(*args, **kwargs)
+        if not closed:
+            try:
+                now[0] = front
+                for _ in range(4):           # silent for a while
+                    agent.model.tick()
+                yield next(reply)
+            finally:
+                closed.append(True)
+                now[0] = 1
+        else:
+            yield from reply
+    agent.model.stream, agent.model.tick = slow, lambda: None
+    done = []
+    agent.runner.run = lambda a: done.append(a.raw) or Result("ok", "fine")
+    out = agent.run("press the first button")
+    assert out.status == "done" and done == ["click #1"]
+    assert out.calls == 2 + (front == 2) and ("Another window came to the front" in agent.model.asked[0][0]) == (front == 2)
 
 
 def test_explicit_look_can_refresh_an_unchanged_image(visual):
@@ -387,7 +586,7 @@ def test_pacing_and_change_threshold(monkeypatch):
     feed.pace(waits.append)
     feed.sent()
     feed.pace(waits.append)
-    assert waits == [pytest.approx(1 / 3)]
+    assert waits == [pytest.approx(live.SEND)]
     rgb = np.zeros((100, 100, 3), np.uint8)
     assert feed.changed(1, rgb)
     rgb[0, 0] = 255

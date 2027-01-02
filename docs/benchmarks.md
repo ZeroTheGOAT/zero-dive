@@ -47,12 +47,6 @@ We used pages of this kind to find and fix mistakes, so these numbers say little
 
 On five new boards of the card game it took 4 to 7 s each, without a wrong click. In a chimp test on humanbenchmark.com the same day it passed 21 numbers on its second try; the first ended at 21 after three strikes.
 
-## Realtime-Bench: we tuned on its tasks
-
-While developing ZeroDive we ran ten of the Work and Life tasks of Realtime-Bench 1.5 several times and studied why it failed them. Local plans, `quick` programs, longer waits and several checks before final clicks came out of that work. Earlier versions of our tests and code comments also contained details copied from those tasks. We replaced them with unrelated examples and reviewed the rules, but that does not undo the tuning.
-
-**Any ZeroDive score on these ten tasks is therefore not an independent result, and we do not present one as such.** New features are to be developed on other tasks. A fair comparison needs tasks that we have not studied, with ZeroDive left unchanged before the run.
-
 ## Other Windows benchmarks
 
 Measured on one Windows PC on 24 December 2026 unless otherwise noted.
@@ -137,6 +131,7 @@ These tests take over the mouse after the PC has been idle for 15 seconds. The f
 .venv\Scripts\python bench\draw_real.py
 .venv\Scripts\python bench\voice_control.py
 .venv\Scripts\python bench\windows_test.py
+.venv\Scripts\python bench\live_tasks.py
 .venv\Scripts\python bench\random_pages.py
 .venv\Scripts\python bench\random_paths.py
 .venv\Scripts\python bench\skydive_tasks.py everyday

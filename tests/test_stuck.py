@@ -8,7 +8,7 @@ from test_goal import control, make  # noqa: F401 - make is a fixture
 from test_ground import small
 from zerodive import agent as agent_module, brief
 from zerodive.agent import NEW_WORDS, TOO_EARLY, Circles, Ground, describe
-from zerodive.eyes import Scene
+from zerodive.eyes import Pane, Scene
 from zerodive.instructions import Instructions
 from zerodive.models import ModelError
 from zerodive.result import Locked, Result
@@ -300,6 +300,86 @@ def test_it_hears_which_entries_it_has_not_tried():
     told = [x for x in said if x]
     assert len(told) == 1 and "Attic" in told[0] and "Delete attic" not in told[0]
     assert "Garage;" not in told[0] and "Garage one" in told[0]
+
+
+def test_entries_that_were_never_opened_come_first():
+    g = Ground()
+    g.saw(Scene(None, [control(n, "button", x) for n, x in enumerate(("Reports", "Settings", "INV-2041", "INV-2042", "INV-2043", "Year 2026"), 1)]))
+    g.did(["INV-2042"])
+    said = g.untried()
+    assert "never opened them: INV-2041; INV-2043." in said and said.index("INV-2043") < said.index("Reports") and said.count("INV-2041") == 1
+
+
+def test_an_entry_named_by_a_plain_number_is_no_count():
+    page = lambda *names: Scene(None, [control(i, "link", n, (0, 40 * i, 90, 40 * i + 30)) for i, n in enumerate(names)])
+    g = Ground()
+    g.saw(page("4031877", "4031878", "4031879", "Unread 12"))
+    g.did(["4031877", "Unread 12"])
+    assert g.records() == ["4031878", "4031879"]
+    g.saw(page("Unread 13"))
+    assert "Unread" not in g.untried()
+
+
+def test_entries_whose_row_fits_the_request_come_first():
+    rows = [("INV-2041", "Ann", "Oslo"), ("INV-2042", "Bo", "Rome"), ("INV-2043", "Cleo", "Bergen")]
+    g = Ground()
+    g.saw(Scene(None, [control(10 * n + k, "button" if k == 0 else "text", x, (100 * k, 40 * n, 100 * k + 90, 40 * n + 30)) for n, row in enumerate(rows) for k, x in enumerate(row)]),
+          "Find the remark on the invoice of Cleo in Bergen")
+    assert g.records() == ["INV-2043", "INV-2041", "INV-2042"]
+
+
+def test_done_is_held_while_the_last_refusal_stands(make):  # noqa: F811
+    buttons = [control(1, "button", "Invite"), control(2, "button", "Ann"), control(3, "button", "Bo")]
+    refused = Result("ok", 'now shows text "x". The program seems to refuse it: "Ann was already invited". Then the step is not done yet')
+    a = make("click #1\nlook\n", 'done "Ann is invited."\n', "click #1\nlook\n", 'done "Bo is invited."\n', 'done "Bo is invited."\n', controls=buttons)
+    results = [refused, Result("ok", 'now shows text "Invited"')]
+    a.runner.run = lambda action: results.pop(0) if action.verb == "click" else Result("ok", "fine")
+    out = a.run("invite the host of today")
+    assert out.answer == "Bo is invited." and 'refused your last try ("Invite"): "Ann was already invited"' in a.model.asked[2][0]
+    assert not results and not any("refused your last try" in asked[0] for asked in a.model.asked[3:])
+
+
+def test_coming_back_a_third_time_tells_what_was_never_opened():
+    page = lambda *names: Scene(None, [control(n, "button", x) for n, x in enumerate(names, 1)])
+    bills, people, g = page("Bills", "People", "INV-2041", "INV-2042"), page("Bills", "People", "Ann", "Bo", "Cleo"), Ground()
+    g.saw(bills)
+    said = []
+    for n in range(4):
+        g.did(["People" if n % 2 == 0 else "Bills"])
+        said.append(g.saw(people if n % 2 == 0 else bills))
+    assert not any(said[:3]) and "never opened them: INV-2041; INV-2042." in said[3]
+
+
+def test_it_hears_what_a_dialog_has_further_down(make):  # noqa: F811
+    dialog = [control(1, "dialog", "Invoice", (100, 100, 900, 700)), control(2, "header", "INV-2041", (110, 110, 300, 140)), control(3, "button", "Close", (800, 110, 890, 140))]
+    read = []
+    a = make("look\n", 'done "ok"\n', 'done "ok"\n', controls=dialog)
+    a.eyes.whole = lambda *x: read.append(1) or [*dialog, control(4, "button", "Remarks 1", (120, 900, 300, 930)), control(5, "button", "Elsewhere", (950, 900, 990, 930))]
+    scene = a.runner.look()
+    assert not a._below(scene)
+    scene.panes = [Pane((100, 150, 900, 700), 0.0, None, "v")]
+    a.run("find the remark on invoice 2041")
+    assert all("Out of sight there: Remarks 1. " in asked[0] for asked in a.model.asked) and len(a.model.asked) > 1 and len(read) == 1
+    scene.panes = [Pane((100, 150, 900, 700), 100.0, None, "v")]
+    assert not a._below(scene)
+
+
+def test_what_does_nothing_is_remembered():
+    g, page = Ground(), Scene(None, [control(n, "text", x) for n, x in enumerate(("Home", "Help", "Reports"), 1)])
+    g.click("Home", Result("weak", "clicked, but only a clock went on. Nothing shows that the click itself did anything"))
+    assert not g.useless(page)
+    g.click("Help", Result("weak", "clicked; nothing visible changed, but it may have the cursor now"))
+    assert "Home; Help." in g.useless(page) and not g.useless(Scene(None, page.controls[:1]))
+    g.click("Home", Result("ok", "now shows header \"Home\""))
+    assert not g.useless(page)
+
+
+def test_a_clock_does_not_hide_that_a_click_does_nothing():
+    c, step = Circles(), parse('click "Help"')
+    for n in range(2):
+        c.did(Scene(None, [control(1, "text", "Help"), control(2, "text", f"10:0{n}:12")]), step, Result("weak", "clicked, but only a clock went on"))
+        c.saw(Scene(None, [control(1, "text", "Help"), control(2, "text", f"10:0{n}:14")]))
+    assert c.again(Scene(None, [control(1, "text", "Help"), control(2, "text", "10:05:00")]), step)
 
 
 def test_pages_with_something_new_are_no_circle():

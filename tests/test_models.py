@@ -48,6 +48,52 @@ def test_a_key_is_saved_without_touching_the_rest(monkeypatch, tmp_path):
             pass
 
 
+@pytest.mark.parametrize("refused, levels", [
+    ([], [{"enabled": False}]),
+    ([{"enabled": False}], [{"enabled": False}, {"effort": "minimal"}]),
+    ([{"enabled": False}, {"effort": "minimal"}], [{"enabled": False}, {"effort": "minimal"}, {"effort": "low"}])])
+def test_a_quick_step_thinks_as_little_as_the_model_can(monkeypatch, refused, levels):
+    import httpx
+    import json
+    monkeypatch.setitem(models.CONFIG, "OPENROUTER_API_KEY", "x")
+    asked = []
+
+    def handle(request):
+        asked.append(json.loads(request.content)["reasoning"])
+        if asked[-1] in refused:
+            return httpx.Response(400, json={"error": {"message": "Reasoning is mandatory for this endpoint and cannot be disabled."}})
+        return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "look"}}]}\n\ndata: [DONE]\n')
+    m = Model("openrouter:a/b", "low")
+    m.http = httpx.Client(transport=httpx.MockTransport(handle))
+    assert "".join(m.stream("s", "what now", think=False)) == "look" and asked == levels
+    assert "".join(m.stream("s", "what now", think=False)) == "look" and asked[len(levels):] == levels[-1:]      # it remembers that
+    assert "".join(m.stream("s", "what now")) == "look" and asked[-1] == {"effort": "low"}
+
+
+def test_more_than_low_thinks_a_little_at_every_step_but_never_for_long(monkeypatch):
+    import httpx
+    import json
+    import time
+    monkeypatch.setitem(models.CONFIG, "OPENROUTER_API_KEY", "x")
+    monkeypatch.setattr(models, "LITTLE", 0.15)
+    asked, slow = [], [False]
+
+    def handle(request):
+        asked.append(json.loads(request.content)["reasoning"])
+        if slow[0] and asked[-1] != {"enabled": False}:
+            time.sleep(0.5)
+        return httpx.Response(200, text='data: {"choices": [{"delta": {"content": "look"}}]}\n\ndata: [DONE]\n')
+    m = Model("openrouter:a/b", "high")
+    m.http = httpx.Client(transport=httpx.MockTransport(handle))
+    assert "".join(m.stream("s", "what now", think=False)) == "look" and asked == [{"effort": "low"}]
+    slow[0] = True
+    began = time.perf_counter()
+    assert "".join(m.stream("s", "what now", think=False)) == "look" and asked[1:] == [{"effort": "low"}, {"enabled": False}]
+    assert time.perf_counter() - began < 0.45
+    assert "".join(m.stream("s", "what now", think=False)) == "look" and asked[3:] == [{"enabled": False}]      # it does not try that again at once
+    assert "".join(m.stream("s", "what now")) == "look" and asked[-1] == {"effort": "high"}        # a hard step may take its time
+
+
 def test_a_host_that_refuses_pictures_gets_the_words_alone(monkeypatch):
     import httpx
     import json

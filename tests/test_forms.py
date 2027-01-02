@@ -95,6 +95,22 @@ def test_a_short_form_is_saved_at_once(make):  # noqa: F811
     assert a.run("name it a and save").calls == 1
 
 
+def test_a_link_in_a_row_that_is_cut_off_is_brought_up_and_clicked(play, quiet, monkeypatch):  # noqa: F811
+    low = RECT[3] - 20
+    r = play(blank, [control(1, "cell", "Order 7", (200, low, 300, low + 30))])
+    scrolled, clicked = [], []
+    def scroll(x, y, dx=0, dy=0):
+        scrolled.append(dy)
+        r.controls[:] = [control(1, "cell", "Order 7", (200, 100, 300, 130)), control(2, "link", "Order 7", (210, 105, 290, 125))]
+    r.hands.scroll = scroll
+    def react(scene, picture, act, *a, **k):
+        act()
+        clicked.append(len(scene.controls))
+        return Result("weak", "clicked, but only a clock went on") if len(clicked) == 1 else Result("ok", "now shows dialog")
+    monkeypatch.setattr(r, "_react", react)
+    assert r.do_click(parse('click "Order 7"')).status == "ok" and scrolled == [-3] and clicked == [1, 2]
+
+
 @pytest.mark.parametrize("link, words", [([], "scroll until all of it can be seen"), ([(210, 105, 290, 125)], 'instead: link "Order 7"')])
 def test_a_click_on_a_cell_that_does_nothing_tells_what_to_click(play, quiet, monkeypatch, link, words):  # noqa: F811
     cell = control(1, "cell", "Order 7 row", (200, 100, 300, 130))

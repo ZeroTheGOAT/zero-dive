@@ -19,6 +19,11 @@
 - [Optional planning and message models](local-plans.md#optional-models) can send screen context to additional providers. The planner can receive the current screenshot. Message matching sends new text and nearby labels.
 - Only keys in `.env` are used, unless it says `ZERODIVE_USE_SYSTEM_KEYS=1`.
 
+- When the button that it is about to press belongs to an entry that is only called something similar ("Travel tips" instead of "travel photos"), ZeroDive does not press it at first. It tells the model where the right entry is, or to wait or look for it. What cannot be taken back stays blocked for two tries, or until it has looked.
+- When you say that a detail is written somewhere ("the time she gives in her message"), a second request to the model checks whether it was really read before ZeroDive books, sends, cancels or saves. That takes about two to three seconds. When the detail is missing twice, ZeroDive asks you before it goes on. Without an answer from the model within six seconds the step is not held for this.
+- ZeroDive remembers what it ticked in a form, also when a search has put it out of sight. Before a button such as Save takes along something that was ticked for a refused try, it is held once.
+- When a new line tells of something like the event you named, but not of the person or thing you named, the model is told what is missing. It still decides itself, so it can be wrong.
+- After something that cannot be taken back, or a request that waited for its moment, a second request to the model compares the steps and the screen with what you asked for before ZeroDive says that it is done. That takes one to four seconds, and after eight it goes on without. It is the same kind of model, so it can miss the same mistake.
 - To be able to undo, ZeroDive remembers the last 200 steps of a chat in memory, with the old text of fields it typed into. This is not saved or sent, and a new chat forgets it.
 - With the microphone set to never turn itself off, everything said near it goes on being written down until you turn it off.
 

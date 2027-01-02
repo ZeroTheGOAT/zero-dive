@@ -1,6 +1,8 @@
 """Local foreground sampling and task-scoped visual checks."""
 from __future__ import annotations
 
+import base64
+import io
 import threading
 import time
 from typing import NamedTuple
@@ -10,7 +12,9 @@ import numpy as np
 from .eyes import changed_fraction
 from .system import desktop
 
-INTERVAL = 1 / 3
+INTERVAL = 1 / 3          # between two looks at the whole window while nothing is asked, and two comparisons
+LOOK = INTERVAL / 3       # while a task watches, or waits for the model
+SEND = 1 / 4              # between two pictures for the model
 AFTER_INPUT = 0.100
 RETRY_AFTER = 1.0
 
@@ -59,6 +63,43 @@ def moving(before, now, rect):
     return rect[0] + xs.min() * across, rect[1] + ys.min() * down, rect[0] + (xs.max() + 1) * across, rect[1] + (ys.max() + 1) * down
 
 
+class Still(NamedTuple):
+    at: float
+    small: np.ndarray
+    picture: np.ndarray
+
+
+class Film:
+    """What moved between two pictures that the model gets: where a thing went, a message that came and was gone again.
+    It costs no request. Looks that are like the one before are not kept, so of a window that stands still there is nothing to tell."""
+    KEPT, EDGE = 12, 640
+
+    def __init__(self):
+        self.stills: list[Still] = []
+
+    def add(self, at, rgb, small):
+        stills = self.stills
+        if stills and not different(stills[-1].small, small):
+            return
+        if len(stills) >= self.KEPT:
+            stills = stills[::2]                 # the older ones get rarer, and the film still begins where it began
+        step = max(1, -(-max(rgb.shape[:2]) // self.EDGE))
+        self.stills = [*stills, Still(at, small, rgb[::step, ::step].copy())]        # a new list: another thread may be reading the old one
+
+    def between(self, first, last, most=3):
+        """At most this many pictures, oldest first, as (seconds ago, JPEG). How it was before and how it is now are sent anyway and do not count."""
+        found = [s for s in self.stills if different(first, s.small) and different(last, s.small)]
+        if len(found) > most:
+            found = [found[round(i * (len(found) - 1) / (most - 1))] for i in range(most)]
+        now, told = time.perf_counter(), []
+        for s in found:
+            from PIL import Image
+            buf = io.BytesIO()
+            Image.fromarray(s.picture).save(buf, "JPEG", quality=70)
+            told.append((now - s.at, base64.b64encode(buf.getvalue()).decode()))
+        return told
+
+
 class LocalFrame(NamedTuple):
     hwnd: int
     rect: tuple
@@ -76,6 +117,7 @@ class ForegroundStream:
         self.frame = None
         self.count = 0
         self.times = ()
+        self.watcher = None                  # of a running task: it gets every look, and while there is one the looks come faster
         self.worker = threading.Thread(target=self._run, daemon=True, name="ZeroDive foreground")
         self.worker.start()
 
@@ -96,7 +138,11 @@ class ForegroundStream:
         if self.stop.is_set() or not self.enabled() or desktop.foreground() != hwnd:
             self.frame = None
             return
+        if watcher := self.watcher:
+            watcher(hwnd, rect, started, rgb, small)
         prior = self.frame
+        if prior and prior[:2] == (hwnd, rect) and started - prior.captured < 0.9 * INTERVAL:
+            return                           # what is compared with this frame needs the longer step between two of them
         changed = started
         if prior and prior[:2] == (hwnd, rect) and not different(prior.pixels, small):
             changed = prior.changed
@@ -116,10 +162,11 @@ class ForegroundStream:
                     due = time.perf_counter()
                     while not self.stop.wait(max(0, due - time.perf_counter())) and self.enabled():
                         self._capture(capture)
-                        due += INTERVAL
+                        step = LOOK if self.watcher else INTERVAL
+                        due += step
                         now = time.perf_counter()
                         if due < now:
-                            due += (int((now - due) / INTERVAL) + 1) * INTERVAL
+                            due += (int((now - due) / step) + 1) * step
             except (OSError, ValueError, mss.exception.ScreenShotError):
                 self.frame, self.times = None, ()
                 self.stop.wait(INTERVAL)
@@ -178,6 +225,8 @@ class LiveVision:
             p.original = sample(view.image)
             p.latest = None
             p.since = time.perf_counter()
+            p.film = Film()
+            p.rest(False)
         else:
             self.close()
             self.observer = PendingFrame(screen, window, view)
@@ -197,7 +246,19 @@ class LiveVision:
             sleep(delay)
 
     def sent(self):
-        self.next_send = time.perf_counter() + INTERVAL
+        self.next_send = time.perf_counter() + SEND
+
+    def rest(self, resting=True):
+        """While a step runs nobody needs the faster looks."""
+        if self.observer and hasattr(self.observer, "rest"):
+            self.observer.rest(resting)
+
+    def moved(self, window):
+        """Small pictures of what went on since the last picture that the model got, as (seconds ago, JPEG). It is called before the new one is observed."""
+        p = self.observer
+        if not p or not window or p.window.hwnd != window.hwnd or p.window.rect != window.rect or self.previous is None or self.previous.shape != p.original.shape:
+            return []
+        return p.film.between(p.original, self.previous)
 
     def again(self):
         """The last request was given up, so the next one may go out at once, with the same picture."""
@@ -220,6 +281,7 @@ class LiveVision:
         if not frame:
             hands.sleep(min(seconds, INTERVAL))
             return
+        listed = float("-inf")               # when the list of controls was last read. That takes longer than a look at the picture
         end = time.perf_counter() + seconds
         checked = 0.0
         soon = end
@@ -236,10 +298,12 @@ class LiveVision:
                     return
                 now = sample(rgb)
             checked = time.perf_counter()
-            if not same():
+            if checked - listed >= 0.9 * INTERVAL and not same():
                 hands.sleep(0.1)                 # a page that is just being drawn anew lacks some of its words for an instant
                 if not same():
                     return
+            if checked - listed >= 0.9 * INTERVAL:
+                listed = checked
             places = [*clocks, *lively]
             if different(without(frame.original, rect, places), without(now, rect, places)):
                 if not tells:
@@ -259,7 +323,7 @@ class LiveVision:
                     soon = min(end, time.perf_counter() + max(3, seconds / 5))
                 lively.append(area)
                 end = soon
-            hands.sleep(min(INTERVAL, max(0, end - time.perf_counter())))
+            hands.sleep(min(LOOK, max(0, end - time.perf_counter())))
 
 
 class PendingFrame:
@@ -273,11 +337,22 @@ class PendingFrame:
         self.stream = getattr(screen, "foreground_stream", None)
         self.since = time.perf_counter()
         self.stop = threading.Event()
+        self.film, self.resting = Film(), False
         if self.stream:
+            self.stream.watcher = self._watch
             self.worker = self.stream.worker
             return
         self.worker = threading.Thread(target=self._observe, daemon=True, name="ZeroDive vision")
         self.worker.start()
+
+    def _watch(self, hwnd, rect, at, rgb, small):
+        if (hwnd, rect) == (self.window.hwnd, self.rect) and not self.stop.is_set():
+            self.film.add(at, rgb, small)
+
+    def rest(self, resting=True):
+        self.resting = resting
+        if self.stream and not self.stop.is_set():
+            self.stream.watcher = None if resting else self._watch
 
     def _observe(self):
         # MSS capture handles belong to their creating thread. Never share the
@@ -285,25 +360,31 @@ class PendingFrame:
         import mss
         try:
             with (mss.MSS() if hasattr(mss, "MSS") else mss.mss()) as capture:
-                due = time.perf_counter() + INTERVAL
+                due = time.perf_counter() + LOOK
                 while not self.stop.wait(max(0, due - time.perf_counter())):
                     if self.in_view():
                         started = time.perf_counter()
                         rgb = np.asarray(capture.grab(self.rect))[:, :, 2::-1]
-                        small = sample(self.screen._blank(rgb, self.rect))
-                        del rgb
+                        rgb = self.screen._blank(rgb, self.rect)
+                        small = sample(rgb)
                         if self.in_view():
-                            self.latest = small
-                            self.latest_capture = LocalFrame(self.window.hwnd, self.rect, started, small, started)
+                            if not self.resting:
+                                self._watch(self.window.hwnd, self.rect, started, rgb, small)
+                            before = self.latest_capture
+                            if self.latest is None or not before or started - before.captured >= 0.9 * INTERVAL:
+                                self.latest = small
+                                self.latest_capture = LocalFrame(self.window.hwnd, self.rect, started, small, started)
                         else:
                             self.latest = self.latest_capture = None
+                        del rgb
                     else:
                         self.latest = self.latest_capture = None
                     # Fixed deadlines avoid accumulating capture time as drift.
-                    due += INTERVAL
+                    step = INTERVAL if self.resting else LOOK
+                    due += step
                     now = time.perf_counter()
                     if due < now:
-                        due += (int((now - due) / INTERVAL) + 1) * INTERVAL
+                        due += (int((now - due) / step) + 1) * step
         except (OSError, mss.exception.ScreenShotError):
             # The synchronous pre-action check still runs.
             return
@@ -312,7 +393,10 @@ class PendingFrame:
         if self.stop.is_set():
             return
         self.stop.set()
-        if not self.stream:
+        if self.stream:
+            if getattr(self.stream, "watcher", None) == self._watch:
+                self.stream.watcher = None
+        else:
             self.worker.join(timeout=0.25)
 
     def in_view(self):

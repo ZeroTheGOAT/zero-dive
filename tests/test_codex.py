@@ -14,7 +14,7 @@ def server(monkeypatch):
     monkeypatch.setattr(models, "CONFIG", {"OPENAI_API_KEY": "unused"})
     monkeypatch.setattr(models, "CHOICE", {})
     fake = object.__new__(codex._Server)
-    fake.number, fake.inbox = 0, queue.Queue()
+    fake.number, fake.inbox, fake.early, fake.ready, fake.patience = 0, queue.Queue(), {}, None, 30
     fake.proc, fake.close = Mock(), Mock()
     fake.proc.poll.return_value = None
     fake.requests = []
@@ -30,7 +30,7 @@ def server(monkeypatch):
             "model/list": {"data": [{"model": "test", "displayName": "Test", "inputModalities": ["text", "image"],
                                      "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]},
             "thread/start": {"thread": {"id": "t"}}, "turn/start": {"turn": {"id": "r"}},
-            "thread/unsubscribe": {},
+            "thread/unsubscribe": {}, "turn/interrupt": {},
         }
         fake.inbox.put(json.dumps({"id": id, "result": results[method]}))
         if method == "turn/start":
@@ -101,7 +101,40 @@ def test_codex_never_flushes_a_truncated_command(server):
     server.close.assert_called_once()
 
 
-def test_stop_during_silent_reasoning_closes_server(server):
+def test_a_reply_that_is_given_up_does_not_cost_the_next_one_a_new_server(server):
+    """Nearly every step ends its reply early. Starting Codex again took more than a second each time."""
+    server.events = [*answer("click #1\n"), ("item/agentMessage/delta", {"itemId": "a", "delta": "# pressed it\n"})]
+    model = models.Model("codex:test")
+    for _ in range(3):
+        reply = model.stream("system", "task")
+        assert next(reply) == "click #1\n"
+        reply.close()
+    server.close.assert_not_called()
+    names = [name for name, _ in server.requests]
+    assert names.count("initialize") == 1 and names.count("turn/start") == names.count("turn/interrupt") == 3
+    assert names.count("thread/start") == 4                         # the next one is asked for ahead
+    assert dict(server.requests)["turn/interrupt"] == {"threadId": "t", "turnId": "r"}
+
+
+def test_a_thread_of_another_kind_is_not_used(server):
+    server.events = [*answer("ok"), ("turn/completed", {"turn": {"id": "r", "status": "completed"}})]
+    model = models.Model("codex:test")
+    list(model.stream("first", "task"))
+    list(model.stream("second", "task"))
+    threads = [params["baseInstructions"] for name, params in server.requests if name == "thread/start"]
+    assert [x.endswith("second") for x in threads] == [False, False, True, True]
+
+
+def test_a_server_that_has_died_is_replaced(server, monkeypatch):
+    server.events = [*answer("ok"), ("turn/completed", {"turn": {"id": "r", "status": "completed"}})]
+    model = models.Model("codex:test")
+    assert list(model.stream("system", "task")) == ["ok"]
+    monkeypatch.setattr(server, "connect", Mock(side_effect=[models.ModelError("Codex took too long to respond."), None]))
+    assert list(model.stream("system", "task")) == ["ok"]
+    server.close.assert_called_once()
+
+
+def test_stop_during_silent_reasoning_ends_the_turn(server):
     model = models.Model("codex")
     server.events = [("item/started", {"item": {"type": "reasoning"}})]
 
@@ -112,5 +145,6 @@ def test_stop_during_silent_reasoning_closes_server(server):
     model.tick = stop
     with pytest.raises(InterruptedError):
         next(model.stream("system", "task"))
+    assert "turn/interrupt" in dict(server.requests) and not model.thinking
+    model.close()
     server.close.assert_called_once()
-    assert not model.thinking

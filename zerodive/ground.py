@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 
 from .eyes import ACTIONABLE, Control, Scene, labels
 from .instructions import POLITE
+from .verification import unmarked
 
 SURE = 0.86             # so alike that only the spelling differs: "motion shots" and "Motionshot"
 CLEAR = 0.08            # and by so much better than the next one
@@ -89,6 +90,73 @@ def likely(task: str, scene: Scene, most: int = 4) -> list[Control]:
         if score:
             ranked.append((-score, c.id, c))
     return [c for score, _, c in sorted(ranked)[:most] if score <= 0.5 * min(ranked)[0]]
+
+
+# Words that join others or tell a time. Beside them a word is no part of a name.
+_LINKS = _COMMON | set("""are was were has have had will shall not but nor then than when while once soon before after until its his her their our your all any each every only just
+also too now later again already about today tomorrow tonight yesterday monday tuesday wednesday thursday friday saturday sunday""".split())
+
+
+# "The latest order" describes an entry, "the travel photos" names one
+_DESCRIBES = re.compile(r"\w+(?:est|ed)|(?:fir|la|be|wor|mo|lea)st|next|previous|second|third|new|old|big|large|small|long|short|whole|entire|other|same|only|own|single|right|wrong|current|open|"
+                        r"good|bad|free|full|empty|extra|main|few|two|three|four|five", re.I)
+_ARTICLE = re.compile(r"\b(?:the|my|his|her|their|our|your|this|that|these|those|\w+['\u2019]s)\s+$", re.I)
+
+
+def other_name(task: str, names: list[str]) -> tuple[str, str] | None:
+    """The request says "travel photos", and this entry is called "Travel tips": ("travel photos", "Travel tips"). Entries that begin alike are
+    easily mixed up, above all while the right one is not there yet. None when nothing speaks against the entry."""
+    same = lambda a, b: a.removesuffix("s") == b.removesuffix("s")
+    pairs = lambda text: [p for p in re.findall(r"(?=(?<![\w'\u2019-])([^\W\d_][\w-]{2,}) ([^\W\d_][\w-]{2,}))", unmarked(text)) if not {w.lower() for w in p} & _LINKS]
+    there = [w.lower() for name in names for w in re.findall(r"[\w-]+", unmarked(name))]
+    for one, two in pairs(task):
+        if any(same(w, two.lower()) for w in there):
+            named = one[0].isupper() and two[0].isupper() or not _DESCRIBES.fullmatch(one) and any(
+                _ARTICLE.search(task[:m.start()]) for m in re.finditer(rf"(?<!\w){re.escape(one)} {re.escape(two)}(?!\w)", task))
+            if not named or any(same(w, one.lower()) for w in there):
+                continue                         # "Runah Lind" is not "Runa Lind", but "order" in "cancel order" can have any word before it
+            hit = next((n for n in names for a, b in pairs(n) if same(b.lower(), two.lower())), "")
+        else:
+            hit = next((n for n in names for a, b in pairs(n) if same(a.lower(), one.lower())), "")
+        if hit:
+            return f"{one} {two}", hit
+    return None
+
+
+def names_it(what: str, name: str) -> bool:
+    """All words of what was asked for are in this name."""
+    words = lambda text: set(re.findall(r"\w+", text.lower()))
+    return words(what) <= words(name)
+
+
+_CODE = re.compile(r"(?<![\w.,:/-])([A-Za-z]{0,4})[-#]?(\d{1,7})(?![\w:/%]|[.,]\d)")
+
+
+def other_code(task: str, names: list[str]) -> tuple[str, str] | None:
+    """The request says "B12 Long hall", and this stands by "B14 · Long hall": ("B12 Long hall", "B14 · Long hall"). Same kind of number, same words, another entry."""
+    def codes(text: str) -> list[tuple[str, str, str, str]]:
+        out = []
+        for m in _CODE.finditer(text):
+            before = re.search(r"([^\W\d_]+)[\s#]*$", text[:m.start()])
+            out.append((m[1].lower(), m[2].lstrip("0"), before[1].lower() if before else "", m[0]))
+        return out
+    wanted = codes(task := unmarked(task))
+    names = [unmarked(n) for n in names]
+    if not wanted or {c[:2] for c in wanted} & {c[:2] for n in names for c in codes(n)}:
+        return None
+    for name in names:
+        for kind, _, before, _ in codes(name):
+            for want in wanted:
+                if want[0] != kind:
+                    continue
+                if not kind:                         # "room 12" and "Room 14", but not "2 seats" and "4 seats left"
+                    if before and before == want[2] and before not in _LINKS:
+                        return f"{before} {want[3]}", name
+                    continue
+                after = re.findall(r"[^\W_]+", task[task.index(want[3]) + len(want[3]):])[:4]
+                if same := [w for w in after if _words(w) & _words(name)]:
+                    return " ".join([want[3], *same]), name
+    return None
 
 
 def twin(task: str, scene: Scene, chosen: Control) -> Control | None:

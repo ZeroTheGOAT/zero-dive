@@ -15,7 +15,8 @@ from collections import Counter
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from .eyes import ACTIONABLE, Control, Scene, hides, labels
+from . import heed
+from .eyes import ACTIONABLE, Control, Scene, hides, labels, row_of
 from .program import _ATTRIBUTES, _METHODS, Refused, TooSlow, _Guard, _power, _times, inspect, unknown_names, where
 from .result import Locked, Miss, Result
 from .script import Action, Target
@@ -51,7 +52,29 @@ end
    until(check, seconds) waits until check() is true, and tells whether it came. sleep(s), clock(), left()
    click(x, by=""), type(x, "text", by=""), choose(x, "value", by="") for lists and checkboxes, press("ctrl+a"), scroll("down", 5, x), drag(a, b)
    final(x, check, by="")   the only way to click what sends, orders, books, pays, confirms or deletes. check() must be true and is read again right before the click. press("enter", check) does the same for Enter
+   A check has to fit this one event and no other: name who and what, not one loose word that a line about something else can have as well. When you cannot know in which words it will be told, write wait instead: you get the new line at once and judge it yourself. What a button such as Send or Start works on can change while the program waits, so let check() also read that the right thing is still chosen
    note(...) tells you something afterwards, stop("why") ends the program. It ends by itself at the first step that does not work, and you get the new screen'''
+
+
+ELSEWHERE = 5.0         # seconds without an entry that the user named and that was on another screen before: it stands there, and will not come here
+STANDS = 2.5            # seconds that a setting may read something else before waiting for it is given up
+
+
+class _Settings(ast.NodeTransformer):
+    """text("Size") == "Large" and find("Size").value == "Large" are looked at one by one, to say which one keeps a check from coming true."""
+
+    def visit_Compare(self, node):
+        words, left = ast.unparse(node), node.left
+        self.generic_visit(node)
+        if len(node.ops) != 1 or not isinstance(node.ops[0], (ast.Eq, ast.In)):
+            return node
+        if _called(left) == "text" and len(left.args) == 1 and not left.keywords and isinstance(left.args[0], (ast.Constant, ast.Name)):
+            what = left.args[0]
+        elif isinstance(left, ast.Attribute) and left.attr in ("value", "state") and isinstance(left.value, ast.Name):
+            what = left.value
+        else:
+            return node
+        return ast.Call(ast.Name("_is", ast.Load()), [node.left, node.comparators[0], ast.Constant(isinstance(node.ops[0], ast.In)), ast.Constant(words), what], [])
 
 
 class _Stop(Exception):
@@ -86,6 +109,74 @@ def _flat(words) -> str:
     return " ".join(str(words).casefold().split())
 
 
+_SMALL = {"the", "and", "for", "with", "that", "this", "then", "when", "once", "soon", "until", "after", "from", "into", "has", "have", "are", "was", "will", "its", "not",
+          "you", "your", "all", "any", "one", "can", "please", "button", "click", "press"}
+
+
+def _content(text: str) -> set[str]:
+    """The words that say what it is about. Their first letters, so that "opens" and "opened" are the same."""
+    return {w[:5] for w in re.findall(r"\w{3,}", str(text).lower())} - {w[:5] for w in _SMALL}
+
+
+def _called(node: ast.AST) -> str:
+    return node.func.id if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) else ""
+
+
+def _loose(e: ast.AST) -> list[str]:
+    """The single words of which each alone would make this true."""
+    word = lambda x: [x.value] if isinstance(x, ast.Constant) and isinstance(x.value, str) and x.value.strip().isalpha() else []
+    if _called(e) == "says" and len(e.args) == 1 and not e.keywords:
+        return word(e.args[0])
+    if isinstance(e, ast.BoolOp) and isinstance(e.op, ast.Or):
+        return [w for v in e.values for w in _loose(v)]
+    if _called(e) == "any" and e.args and isinstance(e.args[0], ast.GeneratorExp):
+        g = e.args[0]
+        if _called(g.elt) == "says" and len(g.elt.args) == 1 and not g.elt.keywords and isinstance(g.generators[0].iter, (ast.List, ast.Tuple, ast.Set)):
+            return [w for x in g.generators[0].iter.elts for w in word(x)]
+    return []
+
+
+def only_lists(tree: ast.Module) -> bool:
+    """It neither acts, waits nor works anything out, and only notes what the model has in front of it already."""
+    called = {_called(n) for n in ast.walk(tree) if isinstance(n, ast.Call)} - {None, ""}
+    whole = any(_called(n) == "ui" and not n.args and not n.keywords for n in ast.walk(tree))
+    return whole and "note" in called and called <= {"note", "ui", "find", "text", "says", "str", "list", "sorted", "len", "set", "tuple", "enumerate", "bool", "clock", "left"}
+
+
+def unsure(tree: ast.Module, task: str, moment: str = "") -> str:
+    """What could make this program press a final button at the wrong time or for the wrong thing. It is said before the program runs,
+    because at the moment itself there is no time left. `moment`: the words of the request that say what it waits for."""
+    made = {n.name: n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+    waits = any(_called(n) in ("until", "sleep", "news") for n in ast.walk(tree))
+
+    def parts(check: ast.AST, seen: frozenset = frozenset()) -> list[ast.AST]:
+        """The check and the program's own functions that it calls."""
+        node = made.get(check.id) if isinstance(check, ast.Name) else check
+        if node is None or node in seen:
+            return []
+        inner = [n.func for n in ast.walk(node) if _called(n) in made]
+        return [node] + [p for n in inner for p in parts(n, seen | {node})]
+    for call in (n for n in ast.walk(tree) if _called(n) in ("final", "press")):
+        check = next((k.value for k in call.keywords if k.arg == "check"), call.args[1] if len(call.args) > 1 else None)
+        if check is None or not (nodes := parts(check)):
+            continue
+        first = nodes[0]
+        gives = [first.body] if isinstance(first, ast.Lambda) else [n.value for n in ast.walk(first) if isinstance(n, ast.Return) and n.value is not None]
+        words = list(dict.fromkeys(w for e in gives for w in _loose(e)))
+        if len(words) > 1:
+            return (f'any line that has just "{words[0]}" or "{words[1]}" in it makes the check true, also one about something or someone else. Let it name who and what belongs together, '
+                    "or write wait and judge the new line yourself when it comes")
+        name = call.args[0].value if call.args and isinstance(call.args[0], ast.Constant) and isinstance(call.args[0].value, str) else ""
+        about = _content(task) - _content(moment)
+        if _called(call) == "final" and waits and name and about and not _content(name.partition(" ")[2]) & about:       # "Start" says what is done, not to what
+            read = {w for n in [*nodes, *call.args[2:], *(k.value for k in call.keywords)] for c in ast.walk(n) if isinstance(c, ast.Constant) and isinstance(c.value, str)
+                    for w in _content(c.value)}
+            if not read & about:
+                return (f'"{name[:40]}" does not say what it works on, and that can change while the program waits. Let the check also read, where the screen shows it, '
+                        "that what the user asked for is the thing that is chosen")
+    return ""
+
+
 class Quick:
     def __init__(self, runner: Runner, action: Action, clock=time.perf_counter):
         self.r, self.clock = runner, clock
@@ -98,6 +189,8 @@ class Quick:
         self.notes: list[str] = []
         self.did: list[str] = []
         self.pressed: Counter = Counter()        # the final buttons of this program
+        self._unset: dict[str, tuple] = {}       # comparisons with a setting that are not true: what it reads, and since when
+        self._absent: dict[str, float] = {}      # what it looks for and does not find, and since when
         self._scene: Scene | None = None
         self._told = runner.seen_sequence
         self._until = 0.0
@@ -117,7 +210,7 @@ class Quick:
                 raise ValueError("the range is too long")
             return r
         own = {n: getattr(self, n) for n in ("find", "ui", "says", "news", "until", "sleep", "click", "type", "choose", "press", "scroll", "drag", "final", "note", "stop")}
-        return {"__builtins__": safe, "_tick": self._tick, "_power": _power, "_times": _times, "range": few, "text": self.reading, "number": self.number,
+        return {"__builtins__": safe, "_tick": self._tick, "_is": self._is, "_power": _power, "_times": _times, "range": few, "text": self.reading, "number": self.number,
                 "clock": lambda: self.clock() - self.began, "left": lambda: max(0.0, self.end - self.clock()), **own}
 
     def _tick(self) -> bool:
@@ -140,7 +233,12 @@ class Quick:
             space = self._space()
             if odd := unknown_names(tree, space):
                 raise Refused(f"these names do not exist: {', '.join(odd)[:200]}")
-            code = compile(ast.fix_missing_locations(_Guard().visit(tree)), "<program>", "exec")
+            if only_lists(tree):
+                raise Refused("it only lists what you have in front of you: the list and the picture are all there is. Write the next step, or wait or when for what is still to come")
+            if self.r.questioned != self.task and (reason := unsure(tree, self.task, self.r.moment)):
+                self.r.questioned = self.task        # once for a request: it may have good reasons
+                raise Refused(reason)
+            code = compile(ast.fix_missing_locations(_Guard().visit(_Settings().visit(tree))), "<program>", "exec")
         except Refused as e:
             return Result("fail", f"the program was not started: {e}")
         plan, self.r._plan = self.r._plan, None
@@ -168,7 +266,9 @@ class Quick:
         return Result(status, said, look=status == "fail" and painted, after="picture" if painted else "list", tell=self._report(why))
 
     def _told_of(self, why: str) -> str:
-        return why + (f". Inputs: {', '.join(self.did[-12:])}" if self.did else ". It sent no input") + (f". Noted: {' / '.join(self.notes[-3:])}" if self.notes else "")
+        left = [] if self.pressed else list(dict.fromkeys(re.findall(r'''\bfinal\(\s*["']([^"'\n]{1,60})["']''', self.source)))
+        return why + (f". Inputs: {', '.join(self.did[-12:])}" if self.did else ". It sent no input") + (
+            f". NOT pressed, because what it waited for or checked was not so: {', '.join(left[:3])}" if left else "") + (f". Noted: {' / '.join(self.notes[-3:])}" if self.notes else "")
 
     def _report(self, why: str) -> str:
         took = self.clock() - self.began
@@ -198,6 +298,12 @@ class Quick:
 
     _read = 0.0
 
+    def _looked_for(self, words: str, found) -> None:
+        if found:
+            self._absent.pop(words, None)
+        else:
+            self._absent.setdefault(words, self.clock())
+
     @staticmethod
     def _heading(scene: Scene, control: Control) -> str:
         """The heading that this control stands under, in the order of the page."""
@@ -210,7 +316,8 @@ class Quick:
         return ""
 
     def _item(self, scene: Scene, c: Control, beside: dict[int, str]) -> Item:
-        return Item(c.name, c.value, c.state, c.role, beside.get(c.id) or self._heading(scene, c), c.enabled, c.focused, *c.center, c, beside.get(c.id, ""))
+        row = " ".join(dict.fromkeys(t.name for t in row_of(scene, c)))[:300]       # all of its words: "ready" stands in many rows and still counts
+        return Item(c.name, c.value, c.state, c.role, row or beside.get(c.id) or self._heading(scene, c), c.enabled, c.focused, *c.center, c, beside.get(c.id, ""))
 
     def _under(self, scene: Scene, found: list[Control], by: str) -> list[Control]:
         """Those that stand in the row with these words, or else below the heading that has them."""
@@ -221,7 +328,7 @@ class Quick:
         beside = labels(scene.controls)
         return row or [c for c in found if whole.search(_flat(self._heading(scene, c)))] or [c for c in found if whole.search(_flat(beside.get(c.id, "")))]
 
-    def _resolve(self, scene: Scene, x, by: str = "", role: str = "", acts: bool = False) -> Control | None:
+    def _resolve(self, scene: Scene, x, by: str = "", role: str = "", acts: bool = False, reads: bool = False) -> Control | None:
         """The one control that is meant, on this reading. Raises when it could be several."""
         if isinstance(x, Item):
             if x._c is None:
@@ -239,12 +346,15 @@ class Quick:
             found = self.r._same_control(scene, old, labels(self.shown.controls).get(x, "")) or (None if acts else self.r._same_place(scene, old))
             return found if found and self._under(scene, [found], by) else None
         found = [c for c in self.r._match_name(scene, Target(name=x, role=role or None))]
+        self._looked_for(x, found)
         if by and not self._under(scene, found, by):       # a better match elsewhere must not hide the one in this row
             want = _flat(x)
             found = [c for c in scene.controls if want and want in _flat(c.name) and (not role or c.role == role)]
         found = self._under(scene, found, by)
         if acts and len(found) > 1:
             found = [c for c in found if c.role in ACTIONABLE] or found
+        if reads and len(found) > 1:              # a field and the label in front of it: what it says stands in the field
+            found = [c for c in found if c.value or c.role == "checkbox"] or found
         if len(found) > 1:
             beside = labels(scene.controls)
             raise Miss(f'{len(found)} controls match "{x[:60]}"' + (f' by "{by[:40]}"' if by else "") + ": " + "; ".join(
@@ -260,6 +370,8 @@ class Quick:
         scene = self._look()
         beside, want = labels(scene.controls), _flat(words)
         found = [c for c in scene.controls if (c.name or c.value) and (not role or c.role == role) and (not want or want in _flat(f"{c.name} {c.value}"))]
+        if words:
+            self._looked_for(words, found)
         return [self._item(scene, c, beside) for c in self._under(scene, found, by)]
 
     def reading(self, x, by: str = "") -> str:
@@ -267,7 +379,9 @@ class Quick:
         scene = self._look()
         if isinstance(x, Item) and x._c is None:
             return x.name
-        c = self._resolve(scene, x, by)
+        c = self._resolve(scene, x, by, reads=True)
+        if c and c.role == "checkbox" and not c.value and (stands := re.search(r"\b(?:on|off|mixed)\b", c.state)):
+            return stands[0]                     # its name says nothing about how it stands
         if c and not c.value and c.role == "text" and c.name.rstrip().endswith(":") and (value := self._next_to(scene, c)):
             c = value
         return (c.value or c.name) if c else ""
@@ -293,6 +407,7 @@ class Quick:
     def says(self, words: str, by: str = "") -> bool:
         scene, want = self._look(), _flat(words)
         found = [c for c in self.r._without_own(scene).controls if positive_phrase(want, _flat(c.name)) or positive_phrase(want, _flat(c.value))]
+        self._looked_for(words, found)
         return bool(self._under(scene, found, by))
 
     def news(self, seconds: float = 0) -> list[Item]:
@@ -307,19 +422,59 @@ class Quick:
                 return []
             self._wait(POLL)
 
+    def _is(self, left, right, inside: bool, words: str, x) -> bool:
+        """A comparison of the program. One with a setting that stands another way is remembered: no waiting will make it true."""
+        true = left in right if inside else left == right
+        try:
+            item = x if isinstance(x, Item) else self.find(x) if isinstance(x, str) and not true else None
+        except Miss:
+            item = None
+        if not true and item and item.role in ("combobox", "checkbox"):
+            if self._unset.get(words, (None, 0))[0] != left:
+                self._unset[words] = left, self.clock()
+        else:
+            self._unset.pop(words, None)
+        return true
+
     def until(self, check, seconds: float = 20) -> bool:
         if not callable(check):
             raise TypeError("until needs a function, such as until(lambda: says('Ready'), 20)")
         until = self.clock() + float(seconds)
+        self._unset.clear()
+        self._absent.clear()
         while True:
             self._look(fresh=True)
+            if not self.did and self.r.put_back(self._scene):
+                self._look(fresh=True)
             if check():
                 self._pause()
                 return True
+            if not self.did and (undone := self.r._undone(self._scene)):        # what was prepared for this moment, while there is still time to put it right
+                raise Miss(undone)
+            if odd := next(((words, left) for words, (left, since) in self._unset.items() if self.clock() - since >= STANDS), None):
+                raise Miss(f'waiting was given up, because this part of the check is a setting and not true: {odd[0][:120]}. It reads "{str(odd[1])[:60]}". Set it, or correct the check')
+            if gone := next((w for w, since in self._absent.items() if self.clock() - since >= ELSEWHERE and self.r.was_elsewhere(w)), ""):
+                raise Miss(f'waiting was given up: "{gone[:60]}" is not on this screen, so the check cannot see it. You had it on another screen before: go back there first, and watch from there. '
+                           "If it is to come up right here, write the program again")
+            if not self.did and (line := self._told_otherwise()):
+                raise Miss(f'waiting was ended, for there is a new line: "{line[:160]}". That can be what the request waits for ("{self.r.moment[:120]}"), told in other words than your check looks for. '
+                           "If it is the event, do the step now. If not, write the program again")
             if self.clock() >= until:
                 self._pause()
                 return False
             self._wait(POLL)
+
+    def _told_otherwise(self) -> str:
+        """A line that came since the model last looked and may tell of the event, though the check does not see it. Each line counts once."""
+        if not self.r.moment or not self.shown or self._scene is None:
+            return ""
+        known = {_timeless(c.name) for c in self.shown.controls} | self.r.told_lines
+        for c in self._scene.controls:
+            if c.name and c.role not in ACTIONABLE and len(c.name) < 300 and _timeless(c.name) not in known and heed.may_be_it(
+                    self.r.moment, c.name, " ".join(t.name for t in row_of(self._scene, c) if t is not c)):
+                self.r.told_lines.add(_timeless(c.name))
+                return c.name
+        return ""
 
     def _wait(self, seconds: float) -> None:
         self.r.hands.sleep(min(seconds, max(self.end - self.clock(), 0)))
@@ -329,6 +484,10 @@ class Quick:
         until = self.clock() + max(float(seconds), 0)
         while (left := until - self.clock()) > 0:
             self._look(fresh=True)               # what comes and goes meanwhile is news too
+            if not self.did and self.r.put_back(self._scene):
+                self._look(fresh=True)
+            if not self.did and (undone := self.r._undone(self._scene)):
+                raise Miss(undone)
             self._wait(min(left, 0.1))
 
     # --- acting -----------------------------------------------------------------------

@@ -68,6 +68,8 @@ TITLES = {"deepseek": "DeepSeek", "openrouter": "OpenRouter", "openai": "OpenAI"
           "moonshot": "Moonshot (Kimi)", "fireworks": "Fireworks", "groq": "Groq", "ollama": "Ollama", "lmstudio": "LM Studio",
           "custom": "Other address", "mistral": "Mistral", "pc": "This Mac" if sys.platform == "darwin" else "This PC"}
 LEVELS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
+LITTLE = 4.5             # seconds that a quick step may think before it is asked again without
+HASTY = 300.0            # for so long the quick steps then do without at once
 # Thinking counts against the length of the reply, so it gets room of its own.
 ROOM = {"none": 0, "minimal": 2000, "low": 4000, "medium": 8000, "high": 12000, "xhigh": 24000, "max": 24000}
 _NOT_CHAT = re.compile(r"embed|tts|whisper|audio|image|moderation|realtime|transcri|dall-e|sora|veo|imagen|live|rerank|guard|aqa|deep-research|antigravity|computer-use|robotics|lyria|nano-banana|morph-v3|relace-|:batch$")
@@ -378,10 +380,13 @@ class Model:
             self.extra["models"] = [self.name] + [m for m in FREE_BACKUPS if m != self.name]
         if self.provider in ("ollama", "lmstudio"):
             self.extra["temperature"] = 0        # small models: always the likeliest command, never a lucky draw
-        # The same without thinking, for the quick steps. None when it always thinks, or never does.
+        # The same without thinking, for the quick steps, or with as little as this model can do. None when that is no less than what was chosen.
         self.quick: dict | None = None
-        if effort and effort != "none" and (self.levels is None or "none" in self.levels):
-            self.quick = {**self._switches(p, "none"), **{k: v for k, v in self.extra.items() if k not in ("reasoning", "reasoning_effort", "thinking")}}
+        self.least, self.hasty = "", 0.0      # hasty: until then the quick steps do without thinking, because it took too long
+        none = "none" if self.levels is None or "none" in self.levels else min(self.levels, key=LEVELS.index, default="")
+        # Who chooses more than low wants it to think at every step: a little on the quick ones, all of it on the hard ones.
+        more = effort in LEVELS and LEVELS.index(effort) > LEVELS.index("low") and (self.levels is None or "low" in self.levels)
+        self._think_least("low" if more else none)
         self.vision = p.vision and known.get("vision", True) and CONFIG.get("ZERODIVE_VISION", "auto") != "never"
         self.timing = Timing()
         self.sleep = time.sleep          # the agent swaps in a sleep that Esc can interrupt
@@ -396,6 +401,13 @@ class Model:
             saved = json.loads(SETTINGS.read_text(encoding="utf-8")).get(f"{self.provider}:{self.name}", {})
         self.scale, self.swap = saved.get("scale", "1000"), saved.get("swap", False)
         self.calibrated = saved.get("checked") == 2      # an older check used other instructions than a real task
+
+    def _think_least(self, level: str) -> None:
+        """`level` is what the quick steps think with from now on."""
+        self.quick = None
+        if self.effort in LEVELS and level in LEVELS and LEVELS.index(level) < LEVELS.index(self.effort):
+            kept = {k: v for k, v in self.extra.items() if k not in ("reasoning", "reasoning_effort", "thinking")}
+            self.quick, self.least = {**self._switches(PROVIDERS[self.provider], level), **kept}, level
 
     def apart(self) -> httpx.Client | CodexClient:
         """Give this copy a connection of its own, for long work beside a task: what ends the task's connection then does not end it too."""
@@ -438,7 +450,7 @@ class Model:
     def warm(self) -> None:
         """Open the connection early so the first request skips the handshake."""
         if self.provider == "codex":
-            return
+            return self.codex.warm()
         try:
             self.http.head(self.url + "/models", timeout=5)
         except httpx.HTTPError:
@@ -451,16 +463,23 @@ class Model:
         SETTINGS.write_text(json.dumps(data, indent=2), encoding="utf-8")
 
     def stream(self, system: str, text: str, image: str = "", max_tokens: int = 1200, tries: int = 4,
-               earlier: list[tuple[str, str]] = (), think: bool = True, deep: bool | float = False) -> Iterator[str]:
+               earlier: list[tuple[str, str]] = (), think: bool = True, deep: bool | float = False, bare: bool = False) -> Iterator[str]:
         """Yield the reply as it is written. Closing the generator stops the request. `earlier`: older pictures, each with a few words.
         Without `think` it answers at once, where the model can do that, whatever effort was chosen. `deep`: this once it thinks, also when
-        thinking is off. A number is how many seconds that may take: without a word by then, it is asked again and answers at once."""
+        thinking is off. A number is how many seconds that may take: without a word by then, it is asked again and answers at once.
+        `bare`: a quick step without any thinking, because the little that was allowed took too long."""
         longest = None if deep is True or not deep else time.perf_counter() + deep
         quick, room, extra = bool(self.quick) and not think and not deep, 0, {}
+        none = self.levels is None or "none" in self.levels
+        if quick and self.least != "none" and none:
+            if bare or time.perf_counter() < self.hasty:
+                extra = {k: v for k, v in self._switches(PROVIDERS[self.provider], "none").items() if k in ("reasoning", "reasoning_effort", "thinking")}
+            else:
+                longest = time.perf_counter() + LITTLE       # a quick step that thinks for long is none
         if deep and self.effort in ("", "none") and "low" in (["low"] if self.levels is None else self.levels):
             extra, room = {k: v for k, v in self._switches(PROVIDERS[self.provider], "low").items() if k in ("reasoning", "reasoning_effort", "thinking")}, 2 * ROOM["low"]
         if self.provider == "codex":
-            effort = "none" if quick else extra.get("reasoning_effort", self.effort)
+            effort = self.least if quick else extra.get("reasoning_effort", self.effort)
             yield from self.codex.stream(self, system, text, image, earlier, effort, max_tokens)      # it listens for a stop itself
             return
         over, got = threading.Event(), queue.Queue()
@@ -492,7 +511,9 @@ class Model:
         finally:
             over.set()
             self.thinking = False
-        yield from self.stream(system, text, image, max_tokens, tries, earlier, think=False)
+        if quick:
+            self.hasty = time.perf_counter() + HASTY     # it will not be quicker the next time, and each try costs seconds
+        yield from self.stream(system, text, image, max_tokens, tries, earlier, think=False, bare=True)
 
     def _read(self, over, text, image, earlier, system, max_tokens, tries, quick, room, extra) -> Iterator[str]:
         """The request itself. Once `over` is set nobody wants the reply any more: it is dropped, and not asked for again."""
@@ -506,7 +527,7 @@ class Model:
             for words, picture in [*earlier, ("The screen now:" if earlier else "", image)]:
                 content += [{"type": "text", "text": words}] if words else []
                 content.append({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + picture}})
-        body = {"model": self.name, "stream": True, "max_tokens": max_tokens if quick else self._length(max_tokens + room), "stream_options": {"include_usage": True},
+        body = {"model": self.name, "stream": True, "max_tokens": self._short(max_tokens) if quick else self._length(max_tokens + room), "stream_options": {"include_usage": True},
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": content}]}
         self.timing, unseen = Timing(), False
         t = self.timing
@@ -522,8 +543,10 @@ class Model:
                             extra, tries = {}, max(tries, attempt + 2)       # it cannot think, so it answers as always
                             continue
                         if r.status_code in (400, 422) and quick and attempt < 3 and re.search("reason|thinking", problem, re.I):
-                            self.quick, quick = None, False          # it cannot answer without thinking
-                            body["max_tokens"] = self._length(max_tokens)
+                            # It cannot answer without thinking. Then with as little as it can, and if that is refused too, as always.
+                            self._think_least("minimal" if self.least == "none" else "")
+                            quick = bool(self.quick)
+                            body["max_tokens"] = self._short(max_tokens) if quick else self._length(max_tokens)
                             tries = max(tries, attempt + 2)
                             continue
                         if r.status_code in (400, 422) and attempt < 3 and self._drop_unsupported(problem, body, max_tokens):
@@ -576,7 +599,7 @@ class Model:
                                 yield piece
                     t.total = (time.perf_counter() - started) * 1000
                     if ended == "length" and not got_text and self.quick and not quick and attempt < 3:
-                        quick, body["max_tokens"] = True, max_tokens     # it thought until its reply was full: once more, without
+                        quick, body["max_tokens"] = True, self._short(max_tokens)     # it thought until its reply was full: once more, without
                         tries = max(tries, attempt + 2)
                         continue
                     if ended == "length" and not got_text and extra and attempt < 3:
@@ -598,6 +621,10 @@ class Model:
                 if not over.is_set():            # it may be the next request that is thinking now
                     self.thinking = False
         raise ModelError(f"{self.provider} did not accept the request")
+
+    def _short(self, words: int) -> int:
+        """The length of a quick reply: room for the little it thinks, if it has to."""
+        return min(words + ROOM[self.least], self.most or words + ROOM[self.least])
 
     def _length(self, words: int) -> int:
         return min(words + self.room, self.most) if self.most else words + self.room
