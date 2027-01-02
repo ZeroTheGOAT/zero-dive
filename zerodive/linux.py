@@ -433,6 +433,12 @@ def no_frame(widget) -> None:
     widget.attributes("-type", "dock")
 
 
+def make_round(hwnd: int, size: int) -> None:
+    """Show only a disc of this window, and let it take the mouse only there."""
+    from . import linux_x11
+    linux_x11.make_round(hwnd - OWN, size)
+
+
 def take_keyboard(hwnd: int) -> None:
     """The user wants to type into this window."""
     activate(hwnd)

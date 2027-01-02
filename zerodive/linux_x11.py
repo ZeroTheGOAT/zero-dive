@@ -100,6 +100,19 @@ def tell_focus(window: int) -> None:
         _x.XSync(on, 0)
 
 
+def make_round(window: int, size: int) -> None:
+    """Cut a square window to the disc in it."""
+    rows, r = (ctypes.c_short * (4 * size))(), size / 2
+    for y in range(size):
+        half = (r * r - (y + 0.5 - r) ** 2) ** 0.5
+        l = round(r - half)
+        rows[4 * y:4 * y + 4] = [l, y, size - 2 * l, 1]
+    with lock:
+        on = display()
+        _ext.XShapeCombineRectangles(on, window, 0, 0, 0, rows, size, 0, 0)
+        _x.XSync(on, 0)
+
+
 def top(window: int) -> int:
     """The outer window that a Tk window lives in."""
     with lock:

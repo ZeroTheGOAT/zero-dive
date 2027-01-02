@@ -152,6 +152,7 @@ class App:
 
     # --- window ---------------------------------------------------------------------------
     def _build(self) -> None:
+        self.pointer_on, self.crossed, self.had_keyboard = (False, False), 0.0, 0      # see _keep_keyboard
         r = self.root = tk.Tk(className="ZeroDive")
         r.title("ZeroDive")
         if not MAC:
@@ -260,6 +261,8 @@ class App:
         r.update_idletasks()
         self.parts = [desktop.handle(part) for part in (r, self.card, self.closer)]
         self.hwnd = self.parts[0]
+        if LINUX:
+            desktop.make_round(self.parts[2], 2 * px(9.5) + 1)
         for part in self.parts:
             desktop.click_through(part, False)
         desktop.on_taskbar(self.hwnd)
@@ -399,7 +402,9 @@ class App:
         x, y, w, h = self.x, self.y, self.wide, self.high
         self.root.geometry(f"{w - 2 * px(7)}x{h - 2 * px(4)}+{x + px(7)}+{y + px(4)}")
         hole = (x + w - px(6), y + px(3))                     # the middle of the round close button
-        self.closer.geometry(f"{px(11)}x{px(11)}+{hole[0] - px(5.5)}+{hole[1] - px(5.5)}")
+        half = px(9.5) if LINUX else px(5.5)                  # there the window is round, so that the whole button can be clicked
+        size = 2 * half + 1 if LINUX else px(11)
+        self.closer.geometry(f"{size}x{size}+{hole[0] - half}+{hole[1] - half}")
         left, top = x + (w - self.card_wide) // 2, y + h + px(8)
         screen = desktop.monitor_rect(x + w // 2, y + h // 2)
         if self.card_high and top + self.card_high > screen[3] and y - px(8) - self.card_high >= screen[1]:
@@ -535,6 +540,7 @@ class App:
 
     def _return_keyboard(self) -> None:
         """Back to the program the user was in."""
+        self.had_keyboard = 0
         if self.typing:
             self.typing = 0.0
             self._reachable()
@@ -976,6 +982,8 @@ class App:
             action()
         if self.closing:
             return
+        if LINUX:
+            self._keep_keyboard()
         if self.panel.shown:
             front = desktop.foreground()
             if front == self.parts[1]:
@@ -1006,6 +1014,27 @@ class App:
             self._add("step", f"The microphone turned itself off after {self.mic_minutes} quiet minutes.")
             self._show_status()
         self.root.after(30, self._poll)
+
+    def _keep_keyboard(self) -> None:
+        """GNOME may give the keyboard to another window only because the pointer comes to one of ours or leaves it. Nobody has clicked there,
+        so we take it back: the settings stay open, and what is being typed still arrives in the bar."""
+        now, (x, y), front = time.perf_counter(), desktop.cursor(), desktop.foreground()
+        bar = self.x <= x < self.x + self.wide and self.y <= y < self.y + self.high
+        left = self.x + (self.wide - self.card_wide) // 2
+        card = bool(self.card_high) and left <= x < left + self.card_wide and self.card_top <= y < self.card_top + self.card_high
+        if (bar, card) != self.pointer_on:
+            self.pointer_on, self.crossed = (bar, card), now
+        if desktop.held_buttons():
+            self.crossed = 0.0                     # a click may give the keyboard away
+        had, self.had_keyboard = self.had_keyboard, front if front in self.parts[:2] else 0
+        if had and not self.had_keyboard and now - self.crossed < 0.4:
+            if had == self.parts[1] and self.panel.shown:
+                self.keyboard_to(self.card, had)
+            elif had == self.parts[0] and (self.panel.shown or not self.busy):
+                self.keyboard_to(self.root, had)
+            else:
+                return
+            self.had_keyboard = had
 
     def _mic_is_idle(self) -> bool:
         ear = self.ear
