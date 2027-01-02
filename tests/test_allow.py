@@ -7,7 +7,7 @@ from zerodive.script import parse
 from zerodive.voice import permission
 
 BRAVE = "brave.exe"
-RESET = 'ZeroDive wants to click "Reset"\nin "Typing Test - Brave"'
+RESET = 'Can I click "Reset"?\nin "Typing Test - Brave"'
 
 
 @pytest.mark.parametrize("words", [

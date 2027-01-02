@@ -106,6 +106,8 @@ class Stage:
         self.codes: dict[str, int] = {}
         self.known_size: tuple[int, int] | None = None
         self.exact = False       # undo the blur of the browser
+        self.going = False       # the user said that the round runs already, so nothing that starts one is pressed
+        self.running = False     # nothing had to be started
         self.ended, self.seen, self.small, self.moved, self.asked, self.checked = False, -1, None, 0.0, 0.0, 0.0
 
     # --- a round begins ---
@@ -113,7 +115,7 @@ class Stage:
         self._mine()
         scene = self.eyes.scene()
         text = words_near(scene)
-        self._start(scene, text)
+        self.running = self.going or not self._start(scene, text)
         self.hands.sleep(0.12)
         if self.area is None:
             frame = frame_of(scene)
@@ -131,8 +133,8 @@ class Stage:
         """Has this the shape of the game as it was learned?"""
         return bool(self.known_size) and abs(wide * self.known_size[1] / (high * self.known_size[0]) - 1) < 0.02
 
-    def _start(self, scene: Scene, text: str) -> None:
-        """Press or click what starts a round. When nothing says so, it already runs."""
+    def _start(self, scene: Scene, text: str) -> bool:
+        """Press or click what starts a round. When nothing says so, it already runs: False."""
         text = " ".join(text.split())
         if key := _PRESS_START.search(text) or (not _CLICK.search(text) and _PRESS.search(text)):
             name = "enter" if key[1].lower() in ("enter", "return") else "space"
@@ -146,13 +148,15 @@ class Stage:
                     if not self._reacts(frame.rect, before, 0.2):    # some games begin with the click
                         self._tap(name)
                         self._reacts(frame.rect, before, 1.5)        # a page that still loads takes a moment
-            return
+            return True
         button = next((c for c in scene.controls if c.role in ("button", "link", "text") and _START.fullmatch(c.name.strip())), None) \
             or min((c for c in scene.controls if _CLICK.search(c.name)), key=lambda c: len(c.name), default=None)
         if button:
             x, y = button.center
             if desktop.root_at(x, y) == self.hwnd and self.quick.move(x, y):
                 self._click()
+                return True
+        return False
 
     def _tap(self, key: str) -> None:
         self.down(key)

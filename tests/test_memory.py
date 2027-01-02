@@ -352,6 +352,7 @@ def browsers(monkeypatch):
     monkeypatch.setattr(d, "foreground", lambda: state.front)
     monkeypatch.setattr(d, "activate", lambda hwnd, *a: setattr(state, "front", hwnd) or True)
     monkeypatch.setattr(d, "title", lambda hwnd: state.title)
+    monkeypatch.setattr(d, "program_name", lambda path: "brave.exe")
     monkeypatch.setattr(d, "open_url", lambda program, url: state.did.append(("started", *program)) or state.windows.append(
         SimpleNamespace(hwnd=3, title="Page 5 - Brave", exe="brave.exe", rect=(0, 0, 900, 900), cls="Chrome")))
     return r, state
@@ -370,7 +371,7 @@ def test_a_page_opens_in_the_browser_of_a_moment_ago(browsers):
     assert ("started", "C:/brave.exe") not in state.did
 
 
-@pytest.mark.skipif(runner_module.MAC, reason="a Mac starts it by its name")
+@pytest.mark.skipif(runner_module.MAC or runner_module.LINUX, reason="a Mac and Linux start it by its name")
 def test_without_a_browser_in_use_the_usual_one_is_opened_with_the_mouse(browsers):
     r, state = browsers
     state.front, opened = 2, []

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import json
 import re
 import threading
 import time
@@ -27,7 +28,7 @@ from .reflex import Reflex
 from .result import Locked, Miss, Result, Unseen
 from .script import THING, Action, Target, number_in
 from .selecting import Selecting, shown
-from .system import MAC, SYSTEM, desktop, keys
+from .system import LINUX, MAC, SYSTEM, desktop, keys
 from .undo import BROWSERS, Field, Steps
 from .verification import masked, matches_state, positive_phrase, same_entry, unmarked
 from .watch import Surprise, Watch
@@ -147,8 +148,18 @@ PROGRESS = re.compile(r"\b(?:processing|sending|submitting|saving|loading|please
 # What a program says when it has not done what was asked. "Rejected" is left out: that is often the state of an entry.
 REFUSES = re.compile(r"\bnot (?:be )?(?:saved|sent|recorded|added|created|found|allowed|permitted|possible|available|valid|completed)\b|\bcould(?: not|n['\u2019]t)\b|\bcan(?:not|['\u2019]t) be\b|"
                      r"\bunable to\b|\binvalid\b|\berror\b|\bfailed to\b|\b(?:is|are) required\b|\balready (?:been|exists?)\b|\bplease (?:enter|choose|select|try again)\b", re.I)
+_INSTALLS = re.compile(r"(?:^|[\s;&|(])(?:apt|apt-get|aptitude|dnf|yum|zypper|snap|flatpak|brew|winget|choco|scoop|npm|pnpm|pip3?|pipx|uv|cargo|gem|go)\b[^;&|\n]*?\s(?:install|add|i)\s"
+                       r"|(?:^|[\s;&|(])pacman\s+-S[yu]*\s")
+
+
+def _may_run(command: str) -> str:
+    """The question before a command, as a person would ask it. The card shows the command itself below."""
+    return "Can I install this?" if _INSTALLS.search(command) else "Can I run this command?"
+
+
 CONSOLES = {"windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "openconsole.exe",
-            "terminal", "iterm", "iterm2", "warp", "ghostty", "kitty", "alacritty", "wezterm", "hyper"}
+            "terminal", "iterm", "iterm2", "warp", "ghostty", "kitty", "alacritty", "wezterm", "hyper",
+            "ptyxis", "console", "konsole", "gnome terminal", "xfce terminal", "xterm", "uxterm", "tilix", "terminator", "foot", "guake", "black box"}
 
 
 LOADS = re.compile(r"(?:(?:page |still )?loading|please wait|just a moment|正在加载|加载中|正在載入|載入中|読み込み中|로딩 ?중|불러오는 중|cargando|chargement(?: en cours)?|wird geladen|lädt|carregando|"
@@ -1145,6 +1156,24 @@ class Runner(Selecting, Reflex):
         return (f'What your earlier step had brought is gone again: {", ".join(f"{role} {chr(34)}{name[:60]}{chr(34)}" for role, name in lost)}. The program changed it back, '
                 "so what you prepared is no longer ready. If the request still needs it, write that step again and the when line right behind it, both in one reply") if lost else ""
 
+    def replaced(self, scene: Scene) -> str:
+        """Something else stands now where its own step had brought the right thing. Nothing final may be done then. What only went away does not count."""
+        there = {(c.role, c.name) for c in scene.controls}
+        for k in self._made - there if scene.readable else ():
+            spot = self._spots.get(k)
+            if spot and any(c.role == k[0] and c.name and abs(c.rect[0] - spot[0]) < 4 and abs(c.rect[1] - spot[1]) < 4 for c in scene.controls):
+                return self._undone(scene)
+        return ""
+
+    def came_by(self, seen: Scene | None, after: int, up_to: int | None = None) -> str:
+        """New words since the screen that the model was shown, also those that are gone again. A number that moves is none."""
+        if not seen:
+            return ""
+        known = self._names(seen)
+        new = [e for e in self.changes.events if e.seq > after and (up_to is None or e.seq <= up_to) and not known[self._news_key(e.role, e.text)]
+               and re.search(r"[^\W\d_]{2}", _countless(e.text))]
+        return ", ".join(json.dumps(e.text[:90], ensure_ascii=False) + (f" (near {e.context[:60]})" if e.context else "") for e in new[-8:])
+
     _made: set = set()
     doubts = None            # what a slower second look holds against a step that is still waiting, see Second.doubts
 
@@ -1227,7 +1256,7 @@ class Runner(Selecting, Reflex):
             if re.search(r"don.?t save|discard", label, re.I) and _NOT_SAVED.search(self.task.replace("\u2019", "'")):
                 return                       # the user has just said so
             front = desktop.foreground()
-            self._ask(f'ZeroDive wants to {what} "{label[:80]}"\nin "{desktop.title(front)[:80]}"',
+            self._ask(f'Can I {what} "{label[:80]}"?\nin "{desktop.title(front)[:80]}"',
                       f'the user refused: {what} "{label[:60]}"', kinds(label, desktop.exe_of(desktop.pid_of(front)) if front else ""))
 
     def _keep_open(self, scene: Scene, spots) -> None:
@@ -1252,12 +1281,12 @@ class Runner(Selecting, Reflex):
             self._guard("press", f.name)
         elif self._is_command_line(scene):
             if not approved:
-                self._ask(f'ZeroDive wants to press Enter\nin "{win.title[:80]}"\nThis can run a command.', "the user refused Enter", {"run commands"})
+                self._ask(f'Can I run this command?\nin "{win.title[:80]}"\nI would press Enter there.', "the user refused Enter", {"run commands"})
         elif CHATS.search(win.title + " " + win.exe) and (not f or f.role in TEXT_FIELDS) and not (
                 f and re.search(r"search|find|address|url", f.name, re.I)):
             if "send" in self.instructions.limits:
                 raise Miss("the user said not to send. Leave the draft in place without pressing Enter")
-            self._ask(f'ZeroDive wants to press Enter\nin "{win.title[:80]}"\nThis may send:\n{(f.value if f else "")[:300]}',
+            self._ask(f'Can I send this?\nin "{win.title[:80]}"\n{(f.value if f else "")[:300]}',
                       "the user refused to send this", {"send"})
 
     @staticmethod
@@ -1780,7 +1809,7 @@ class Runner(Selecting, Reflex):
             # Typing now could press that button (a space is a click).
             return Result("fail", f'nothing typed: the cursor is on {before.focused.role} "{before.focused.name[:40]}", not in a text field')
         if self._is_command_line(before):
-            self._ask(f'ZeroDive wants to type a command\nin "{before.window.title[:80] if before.window else "?"}"\nIt may run this:\n{a.text[:600]}',
+            self._ask(f'{_may_run(a.text)}\nin "{before.window.title[:80] if before.window else "?"}"\n{a.text[:600]}',
                       "the user refused typing a command", {"run commands"})
             self._command_ok = True
         picture = self._picture(before)
@@ -1940,7 +1969,7 @@ class Runner(Selecting, Reflex):
         elif combo == "space" and f and f.role in ("button", "link", "menuitem"):
             self._guard("press", f.name)
         if self._ends_something(combo, f, before.window):
-            self._ask(f'ZeroDive wants to press {a.text}\nin "{before.window.title[:80] if before.window else "?"}"',
+            self._ask(f'Can I press {a.text}?\nin "{before.window.title[:80] if before.window else "?"}"',
                       f"the user refused {a.text}", {"delete"} if re.search("delete|backspace", combo) else set())
         picture = self._picture(before)
 
@@ -2737,7 +2766,7 @@ class Runner(Selecting, Reflex):
         whole = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)")
         for match in (lambda x: norm(x.title) == want, lambda x: norm(x.title).endswith("- " + want),
                       lambda x: x.exe.lower().removesuffix(".exe").replace(" ", "") == want.replace(" ", ""), lambda x: whole.search(norm(x.title)),
-                      lambda x: MAC and whole.search(norm(x.exe))):
+                      lambda x: (MAC or LINUX) and whole.search(norm(x.exe))):
             for win in found:
                 if match(win):
                     return win
@@ -2856,7 +2885,7 @@ class Runner(Selecting, Reflex):
         if tabs >= 4:
             # "Close all of them except the one with 64 tabs, and don't ask me": a big window may be that one, so it is asked for whatever was allowed.
             spared = tabs >= 20 and re.search(r"\b(?:except|but not|other than|apart from|besides|keep|leave|(?:don.?t|do not|not) (?:close|touch))\b", self.task, re.I)
-            self._ask(f'ZeroDive wants to close the whole window "{win.title[:60]}"\nwith its {tabs} tabs', f'the user refused to close "{win.title[:60]}"',
+            self._ask(f'Can I close the whole window "{win.title[:60]}"?\nwith its {tabs} tabs', f'the user refused to close "{win.title[:60]}"',
                       frozenset() if spared else {"close"}, win.exe)
 
     def do_undo(self, _a: Action) -> Result:
@@ -3104,7 +3133,7 @@ class Runner(Selecting, Reflex):
         self.browser = self.browser or [desktop.browser()]
         if not self.browser[0]:
             return Result("fail", "no web browser is installed")
-        if not window and not MAC and (window := self._browser_window()) and (done := self._open_here(window, url)):
+        if not window and not MAC and not LINUX and (window := self._browser_window()) and (done := self._open_here(window, url)):
             return done
         exe = desktop.program_name(self.browser[0])
         titles = {x.hwnd: x.title for x in desktop.windows()}
@@ -3165,7 +3194,7 @@ class Runner(Selecting, Reflex):
             if not os.path.exists(path):
                 return Result("fail", f"{path} does not exist")
             if desktop.runs(path):
-                self._ask(f"ZeroDive wants to run a program\n{path}", f"the user refused to run {path}")
+                self._ask(f"Can I run this program?\n{path}", f"the user refused to run {path}")
             desktop.open_path(path)
         else:
             found = self.apps.find(what)
@@ -3177,7 +3206,7 @@ class Runner(Selecting, Reflex):
             old = self.window_of(what) if not re.search(r"\b(?:new|another|second|fresh)\b", self.task, re.I) else None
             if old and old.exe.lower() in BROWSERS and desktop.activate(old.hwnd, 1.5):        # with the tabs they have; starting it again would only add an empty window
                 return Result("ok", f'"{desktop.title(old.hwnd)[:60]}" is in front. It was already open')
-            if MAC:
+            if MAC or LINUX:
                 desktop.open_app(found[1])
             else:
                 if problem := self._pick_in_search(found[0]):
@@ -3189,7 +3218,7 @@ class Runner(Selecting, Reflex):
             self.hands.sleep(0.05)
             now = desktop.windows()
             fresh = [x for x in now if x.hwnd not in before]
-            named = [x for x in now if wanted and (wanted in norm(x.title) or MAC and norm(x.exe) == wanted)]
+            named = [x for x in now if wanted and (wanted in norm(x.title) or (MAC or LINUX) and norm(x.exe) == wanted)]
             pick = next(iter(fresh or named), None)
             other = desktop.foreground()
             if MAC and not pick and other < 0 and other != front and (not wanted or norm(desktop.exe_of(-other)) == wanted):

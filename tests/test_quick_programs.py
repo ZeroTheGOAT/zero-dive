@@ -154,6 +154,37 @@ def test_what_the_program_chose_instead_is_put_back_at_once(world, button, old, 
     assert bool(r.put) == bool(again)
 
 
+@pytest.mark.parametrize("button, new, status", [("Choose Long hall", "Long hall", "ok"), ("Choose Long hall", "Kitchen", "ok"), ("Choose room", "Kitchen", "fail"), ("Choose room", "", "ok")])
+def test_nothing_final_is_done_for_something_else_that_was_chosen_meanwhile(world, button, new, status):
+    """It had changed already when the program began, so there was no waiting in which it could be noticed."""
+    r, clicks = world.r, []
+    r.keeps, r._made, r._maker, r._spots = True, {("text", "Long hall")}, ("button", button), {("text", "Long hall"): (0, 200, 90, 220)}
+    shown = lambda: "Long hall" if clicks else new
+    world.frame = lambda: rows("50", control(6, "button", button, (0, 230, 90, 250)), *([control(7, "text", shown(), (0, 200, 90, 220))] if shown() else []))
+    run = r.run
+
+    def click(a):
+        name = r.seen.by_id(a.target.id).name if a.verb == "click" else ""
+        if name == button:
+            clicks.append(name)
+            return Result("ok", "clicked")
+        return run(a)
+    r.run = click
+    out = world.go("final('Place order', lambda: says('Price:'))")
+    assert out.status == status and ("gone again" in out.note) == (status == "fail")
+    assert ([d[1] for d in world.did] == ["Place order"]) == (status == "ok")
+
+
+def test_harmless_work_on_words_is_allowed(world):
+    out = world.go("note(text('Price:').rstrip('0').lstrip(' '), '5'.isalpha())")
+    assert out.status == "ok" and "5 False" in out.note
+
+
+def test_a_final_check_that_does_not_hold_says_what_it_read(world):
+    out = world.go("final('Place order', lambda: text('Price:') == '40')")
+    assert out.status == "fail" and 'reads "50"' in out.note and not world.did
+
+
 def test_a_check_that_looks_for_what_stands_on_another_screen_is_given_up(world):
     world.r.task, world.r.known = "if Ann Berg cancels, call Bo", {"ann berg", "bo"}
     body = "until(lambda: any('Cancelled' in x.row for x in ui('Ann Berg')), 9)"

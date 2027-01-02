@@ -1,4 +1,4 @@
-"""ZeroDive: a desktop agent for Windows and macOS that works with any model."""
+"""ZeroDive: a desktop agent for Windows, macOS and Linux that works with any model."""
 import os
 import sys
 

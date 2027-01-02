@@ -45,7 +45,7 @@ def _visible(scene: Scene):
             continue
         name = " ".join(c.name.split())[:400]
         if name:
-            yield c, name, (c.role, re.sub(r"\b\d{1,2}:\d\d(?::\d\d)?\b", "<time>", name), c.state)
+            yield c, name, (c.role, re.sub(r"\b\d{1,2}:\d\d(?::\d\d)?(?:\.\d+)?\b", "<time>", name), c.state)
 
 
 class Changes:

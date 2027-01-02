@@ -1,0 +1,8 @@
+{
+  "uuid": "zerodive@zerothegoat.github.io",
+  "name": "ZeroDive",
+  "description": "Tells ZeroDive which windows are open and where, and brings one to the front when asked. GNOME on Wayland gives this to extensions only.",
+  "shell-version": ["46", "47", "48", "49", "50"],
+  "url": "https://github.com/ZeroTheGOAT/zero-dive",
+  "version": 1
+}

@@ -9,6 +9,8 @@ Open a game in a window and say "Play this game". Windows only for now.
 3. It plays up to 3 rounds, looks at what went wrong after each one, and changes the program. It stops when it has won.
 4. The best program is saved in the folder `skills`. The next time, it plays at once, one round, without asking the AI model how to play.
 
+When a round is running already, it does not watch first. It asks for a short first program at once, plays with that, and puts better ones in its place while the round goes on, at most six programs in a round. It can still be too late for a game that is over within seconds. Say which keys the game uses: that saves it time.
+
 Learning uses your API credit: up to about 12 longer questions for a new game. "Practise this game 5 rounds" makes it go on learning, up to 8 rounds at a time.
 
 What you say counts: "Play this game, you have to shoot the balloons" helps it. Press Esc to stop.

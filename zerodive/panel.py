@@ -8,7 +8,7 @@ from tkinter import font as tkfont
 from . import models, natural
 from .look import BACK, KEY, NEXT, TICK, font, on_canvas
 from .models import CONFIG, EARS, PC_EARS, PROVIDERS, SPEECH, TITLES, ModelError, Offer, provider_of
-from .system import MAC, PC, desktop
+from .system import LINUX, MAC, PC, SYSTEM, desktop
 
 BG, PLATE, OVER, INK, DIM, FAINT = "#585858", "#484848", "#6b6b6b", "#ffffff", "#d2d2d2", "#b0b0b0"
 BLUE, DARK, BAD = "#92c7f9", "#13202c", "#ffb4b4"
@@ -68,9 +68,8 @@ class Panel:
         self.main()
         self.app._reachable()
         self.app._show_status()
-        self.app.card.focus_force()
-        if MAC or keys:
-            desktop.take_keyboard(self.app.parts[1])
+        self.app.card.focus_set()
+        self.app.keyboard_to(self.app.card, self.app.parts[1], keys)
         model = self.app.model
         if model and model.levels is None and not self.trying:      # OpenRouter knows the efforts of each model
             self._load(model.provider, self._learned)
@@ -287,14 +286,22 @@ class Panel:
         self.head.create_window(px(14), y + px(17), anchor="w", window=self.field, width=self.wide - px(28), height=px(22))
         self.hint = hint
         self._hint()
-        self.field.focus_force()
+        self._type()
         return y + px(34)
+
+    def _type(self) -> None:
+        """The keyboard goes to the field."""
+        if LINUX:
+            self.field.focus_set()
+            self.app.keyboard_to(self.app.card, self.app.parts[1])
+        else:
+            self.field.focus_force()
 
     def _hint(self) -> None:
         """What to type, shown in the empty field."""
         if not hasattr(self, "hint_label"):
             self.hint_label = tk.Label(self.field, bg=PLATE, fg=FAINT, font=self.fonts["text"], bd=0, padx=0, pady=0, cursor="xterm")
-            self.hint_label.bind("<Button-1>", lambda _e: self.field.focus_force())
+            self.hint_label.bind("<Button-1>", lambda _e: self._type())
         self.hint_label.configure(text=self.hint)
         self.hint_label.place_forget() if self.field.get() else self.hint_label.place(x=2, rely=0.5, anchor="w")
 
@@ -390,7 +397,7 @@ class Panel:
         self._begin("voices")
         self.ears = False
         head, c, px, y = self._title("Voice"), self.body, self.px, 0
-        for name, (title, kind) in {**natural.VOICES, natural.BUILT_IN: ("Built-in", "macOS" if MAC else "Windows")}.items():
+        for name, (title, kind) in {**natural.VOICES, natural.BUILT_IN: ("Built-in", SYSTEM)}.items():
             y = self._row(c, y, f"v-{name}", title, lambda n=name: self._try_voice(n), kind, mark=TICK if name == self.app.voice else "")
         item = c.create_text(px(14), y + px(6), anchor="nw", width=self.wide - px(28), font=self.fonts["small"], fill=BAD if self.voice_bad else FAINT,
                              text=self.voice_note or f"Free. The words are spoken on this {PC} and go nowhere.")

@@ -16,7 +16,7 @@ from typing import Callable
 
 import numpy as np
 
-from .system import MAC, desktop
+from .system import LINUX, MAC, desktop
 
 _WORDS = {"text", "link", "header", "listitem", "cell", "image", "group"}       # what a row can be told by
 ROLES = {
@@ -376,6 +376,8 @@ class ControlReader:
     def _start(self) -> None:
         if MAC:
             from .mac_reader import reader
+        elif LINUX:
+            from .linux_reader import reader
         else:
             reader = _reader
         ctx = mp.get_context("spawn")
@@ -398,8 +400,8 @@ class ControlReader:
 
     def read(self, hwnds: list[int], timeout: float = 0.6, limit: int = 1500):
         self._wait_ready()
-        if MAC:
-            timeout = max(timeout, 1.5)      # a Mac tells about its controls more slowly
+        if MAC or LINUX:
+            timeout = max(timeout, 1.5)      # these tell about their controls more slowly
         if self._busy_since:
             if time.perf_counter() - self._busy_since > 3:
                 self._proc.terminate()
@@ -436,6 +438,10 @@ class Screen:
         self._origin = (0, 0)
         self.shown: np.ndarray | None = None     # the pixels of the last screenshot for the model
         self.covered = lambda: []                # where our own bar is, in screen pixels
+        if LINUX:                    # Wayland shows the screen to GNOME's own stream only
+            from .linux_screen import Stream
+            self._mss = Stream()
+            return
         import mss
         self._mss = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
         if not MAC and len(self._mss.monitors) == 2:  # one real monitor: the fast path covers everything
@@ -635,7 +641,7 @@ class Eyes:
     def spot(self, c: Control) -> tuple[int, int] | None:
         """Where a link can be clicked. One that goes on in the next line has a box around both lines, and in the middle of that lies something else."""
         l, t, r, b = c.rect
-        if MAC or not c.key or b - t < 24:
+        if MAC or LINUX or not c.key or b - t < 24:
             return None
         ends = [c.center, (r - 6, t + 8), (l + 6, b - 8)]       # the end of its first line, the beginning of its last
         grid = [(l + (r - l) * x // 8, t + (b - t) * y // 6) for y in (1, 3, 5) for x in (1, 3, 5, 7)]
@@ -644,12 +650,12 @@ class Eyes:
 
     def passage(self, hwnds: list[int], timeout: float = 5.0, **ask) -> dict | None:
         """Where these words stand, letter by letter, see passage.Finder. None: this program does not tell."""
-        got = None if MAC else self.reader.read(hwnds, timeout, ("text", ask))
+        got = None if MAC or LINUX else self.reader.read(hwnds, timeout, ("text", ask))
         return got[0] if got else None
 
     def selected(self) -> str | None:
         """What is selected in the text that `passage` found last."""
-        got = None if MAC else self.reader.read([], 1.5, ("text", {"what": "selected"}))
+        got = None if MAC or LINUX else self.reader.read([], 1.5, ("text", {"what": "selected"}))
         return got[0] if got else None
 
     def whole(self, hwnd: int, most: int = 6000, patience: float = 4.0) -> list[Control]:

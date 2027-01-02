@@ -131,8 +131,8 @@ class Watch:
         if base != self.base:                    # another page or window: all of it is new, and that says nothing
             self.base, self.names, self.thumb = base, {c.name for c in scene.controls if c.name}, None
             return ""
-        if hides(scene):
-            return self._picture(scene)
+        if hides(scene):                         # a game moves, and its player looks for itself
+            return "" if action and action.verb in ("play", "steer", "rhythm") else self._picture(scene)
         new = [c for c in scene.controls if c.name and c.name not in self.names]
         self.names |= {c.name for c in new}
         if not new or len(new) > 25 or self.told >= self.MOST:

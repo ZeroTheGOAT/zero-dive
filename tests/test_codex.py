@@ -15,6 +15,7 @@ def server(monkeypatch):
     monkeypatch.setattr(models, "CHOICE", {})
     fake = object.__new__(codex._Server)
     fake.number, fake.inbox, fake.early, fake.ready, fake.patience = 0, queue.Queue(), {}, None, 30
+    fake.bases, fake.kept, fake.old = {}, [], False
     fake.proc, fake.close = Mock(), Mock()
     fake.proc.poll.return_value = None
     fake.requests = []
@@ -29,9 +30,12 @@ def server(monkeypatch):
             "initialize": {}, "account/read": {"account": fake.account},
             "model/list": {"data": [{"model": "test", "displayName": "Test", "inputModalities": ["text", "image"],
                                      "supportedReasoningEfforts": [{"reasoningEffort": "low"}]}]},
-            "thread/start": {"thread": {"id": "t"}}, "turn/start": {"turn": {"id": "r"}},
+            "thread/start": {"thread": {"id": "t" if (params or {}).get("ephemeral") else "base"}}, "thread/inject_items": {}, "thread/fork": {"thread": {"id": "t"}}, "turn/start": {"turn": {"id": "r"}},
             "thread/unsubscribe": {}, "turn/interrupt": {},
         }
+        if fake.old and method in ("thread/inject_items", "thread/fork"):
+            fake.inbox.put(json.dumps({"id": id, "error": {"message": "unknown method"}}))
+            return
         fake.inbox.put(json.dumps({"id": id, "result": results[method]}))
         if method == "turn/start":
             for event, data in fake.events:
@@ -78,7 +82,9 @@ def test_codex_streams_only_the_answer_and_keeps_pictures_in_order(server):
     assert list(model.stream("system", "task", "new", earlier=[("before", "old")])) == ["click #", "2"]
     calls = dict(server.requests)
     thread = calls["thread/start"]
-    assert thread["ephemeral"] and thread["model"] == "test" and "system" in thread["baseInstructions"]
+    assert calls["thread/fork"]["ephemeral"] and calls["thread/fork"]["threadId"] == "base"
+    assert "task" not in json.dumps([p for n, p in server.requests if n in ("thread/start", "thread/inject_items")])      # only the instructions are ever stored
+    assert thread["model"] == "test" and "system" in thread["baseInstructions"]
     assert thread["environments"] == [] and thread["sandbox"] == "read-only"
     turn = calls["turn/start"]
     assert turn["effort"] == "low"
@@ -112,7 +118,7 @@ def test_a_reply_that_is_given_up_does_not_cost_the_next_one_a_new_server(server
     server.close.assert_not_called()
     names = [name for name, _ in server.requests]
     assert names.count("initialize") == 1 and names.count("turn/start") == names.count("turn/interrupt") == 3
-    assert names.count("thread/start") == 4                         # the next one is asked for ahead
+    assert names.count("thread/start") == 1 and names.count("thread/fork") == 4      # the next one is asked for ahead
     assert dict(server.requests)["turn/interrupt"] == {"threadId": "t", "turnId": "r"}
 
 
@@ -122,7 +128,26 @@ def test_a_thread_of_another_kind_is_not_used(server):
     list(model.stream("first", "task"))
     list(model.stream("second", "task"))
     threads = [params["baseInstructions"] for name, params in server.requests if name == "thread/start"]
-    assert [x.endswith("second") for x in threads] == [False, False, True, True]
+    assert [x.endswith("second") for x in threads] == [False, True]
+    assert [name for name, _ in server.requests].count("thread/fork") == 4
+
+
+def test_a_codex_without_copies_gets_a_new_thread_for_every_request(server):
+    server.old = True
+    server.events = [*answer("ok"), ("turn/completed", {"turn": {"id": "r", "status": "completed"}})]
+    model = models.Model("codex:test")
+    assert [list(model.stream("system", "task")) for _ in range(2)] == [["ok"], ["ok"]]
+    assert [p["ephemeral"] for n, p in server.requests if n == "thread/start"] == [False, True, True, True]
+
+
+def test_the_stored_instructions_are_deleted_at_the_end():
+    process = Mock()
+    inbox = queue.Queue()
+    inbox.put(json.dumps({"id": "delete 0", "result": {}}))
+    process.stdin.close.side_effect = lambda: inbox.empty() or pytest.fail("closed before it was done")
+    codex._stop(process, ["base"], inbox)
+    sent = json.loads(process.stdin.write.call_args[0][0])
+    assert sent["method"] == "thread/delete" and sent["params"] == {"threadId": "base"}
 
 
 def test_a_server_that_has_died_is_replaced(server, monkeypatch):

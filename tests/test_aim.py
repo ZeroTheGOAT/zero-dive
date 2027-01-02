@@ -211,6 +211,7 @@ def test_each_round_logs_its_setting_and_stops_aiming_when_the_pointer_returns(p
         assert "pointer is back" in logs[-1]["ended"]
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_a_target_that_becomes_a_ring_of_another_colour_is_still_seen():
     import cv2
     img = np.zeros((1080, 1920, 3), np.uint8)
@@ -445,6 +446,7 @@ def test_what_is_new_or_moves_is_the_target_and_not_what_stands_there():
     assert pick(img, any_=2).colour == "grey" and pick(img, any_=2, before=before).colour == "white"
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_the_colour_is_read_from_the_settings_of_the_game(tmp_path):
     aimlab, file = SimpleNamespace(exe="AimLab_tb.exe"), tmp_path / "1F" / "WindowsPlayer_PlayerSettingsData.json"
     assert set_colour(aimlab, tmp_path) is None
@@ -457,6 +459,7 @@ def test_the_colour_is_read_from_the_settings_of_the_game(tmp_path):
     assert set_colour(aimlab, tmp_path) is None
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_guest_and_account_colours_are_read_again_between_rounds(tmp_path):
     import os
     aimlab = SimpleNamespace(exe="aimlab_tb.exe")
@@ -646,6 +649,7 @@ def _wall_with_tiny_balls(at):
     return img
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_balls_of_a_few_pixels_are_found_on_the_wall_and_stars_are_not():
     at = [(790, 678), (903, 542), (971, 384), (1061, 745), (768, 565)]
     img = _wall_with_tiny_balls(at)
@@ -656,6 +660,7 @@ def test_balls_of_a_few_pixels_are_found_on_the_wall_and_stars_are_not():
     assert not tiny(_wall_with_tiny_balls([]), look_of((255, 255, 255)))
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_click_to_begin_and_the_countdown_are_hidden_until_the_round_runs():
     img = np.full((H, W, 3), 90, np.uint8)
     img[290:320, 900:1040] = 255
@@ -663,6 +668,7 @@ def test_click_to_begin_and_the_countdown_are_hidden_until_the_round_runs():
     assert (playfield(img, True, [], gun=False, begins=True)[290:320, 900:1040] == 127).all()
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_a_view_that_has_turned_too_far_goes_back_and_does_not_end_in_the_sky():
     """The digits of the countdown stay where they are, and nothing on the wall is found again: that is no reason to push harder."""
     clock = [100.0]
@@ -685,6 +691,7 @@ def _with_health(img, at, share=1.0, ink=(50, 220, 60)):
     return img
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_a_health_bar_tells_balls_that_take_many_hits_from_balls_of_one_shot():
     at = [(790, 678), (903, 542), (971, 384)]
     for img, many in ((_wall_with_tiny_balls(at), False), (_with_health(_wall_with_tiny_balls(at), at), True)):
@@ -703,6 +710,7 @@ def test_a_health_bar_tells_balls_that_take_many_hits_from_balls_of_one_shot():
         assert not told.many                     # what the user asked for goes first
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_a_tiny_ball_under_the_crosshair_is_still_found():
     """The white cross runs into the white ball. It was lost each time that it was aimed at, and counted as shot."""
     others = [(790, 678), (903, 542), (1061, 745)]
@@ -752,6 +760,7 @@ def _lit_wall(at, wide=26):
     return img
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_a_ball_that_is_lit_from_above_is_seen_as_a_whole():
     img = _lit_wall([(700, 400), (1200, 640)])
     look = lit(img, look_of((255, 255, 255)))
@@ -764,6 +773,7 @@ def test_a_ball_that_is_lit_from_above_is_seen_as_a_whole():
 
 
 @pytest.mark.parametrize("dx, dy", [(0, 0), (8, 0), (-13, 2), (4, 11), (-6, -12), (15, -9)])
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_the_crosshair_on_the_edge_of_a_lit_ball_does_not_hide_it(dx, dy):
     img = _lit_wall([(W // 2 + dx, H // 2 + dy)])
     _cross(img)
@@ -811,6 +821,7 @@ def test_with_nothing_that_leads_it_the_view_stays_in_front():
     assert eye.view[0] * 0.0012 > 2 * pi and abs(eye.view[1] * 0.0012) <= eye.FENCE[1] + 0.01
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_the_next_round_knows_how_late_the_picture_is_as_well(play, monkeypatch):  # noqa: F811
     """Only the sensitivity was remembered. From the second round on it took the picture for far later than it was, and missed nearly everything."""
     from contextlib import nullcontext
@@ -874,6 +885,7 @@ def _street(people, colour=TEAL, shade=SHADE):
     return img
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_figures_are_told_from_houses_and_balls_and_their_heads_are_found():
     want = look_of((0, 255, 200))
     people = [(500, 600, 100), (900, 500, 60), (1300, 560, 180), (1362, 580, 190)]           # the last two walk side by side

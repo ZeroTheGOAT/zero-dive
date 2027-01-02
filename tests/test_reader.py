@@ -66,7 +66,7 @@ def test_what_comes_before_the_voice_is_kept(app):
     assert app.unsaid == ["I need an AI model first."] and not app.read
     app.mouth = mouth
     app._greet()
-    assert len(app.spoken) == 1 and app.spoken[0].startswith("I need an AI model first. ZeroDive is ready. The microphone is off.")
+    assert len(app.spoken) == 1 and app.spoken[0].startswith("I need an AI model first. I'm ready. The microphone is off.")
     app._greet()
     assert len(app.spoken) == 1
 

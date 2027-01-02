@@ -130,6 +130,19 @@ def test_a_round_on_the_screen(monkeypatch):
     assert s.over() and not s.why
 
 
+def test_a_round_that_runs_already_is_not_started_again(monkeypatch):
+    desk = Desk(monkeypatch)
+    s = Stage(desk, desk.hands, desk.quick, lambda scene: (0, 0, 1400, 1000))
+    s.begin()
+    assert not s.running and desk.sent                   # "Press Enter to start"
+    desk.state, desk.sent = "play", []
+    s.begin()
+    assert s.running and not desk.sent                   # nothing on the page starts one
+    desk.state, s.going = "end", True
+    s.begin()
+    assert s.running and not desk.sent                   # the user said that it runs
+
+
 def test_it_stops_when_another_window_comes(monkeypatch):
     desk = Desk(monkeypatch)
     s = Stage(desk, desk.hands, desk.quick, lambda scene: (0, 0, 1400, 1000))

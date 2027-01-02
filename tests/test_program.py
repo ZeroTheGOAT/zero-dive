@@ -1,8 +1,11 @@
 """The programs that ZeroDive writes for a game: nothing but looking, sums, harmless keys and the mouse gets through, and they are stopped in time."""
+import threading
+import time
+
 import numpy as np
 import pytest
 
-from zerodive.gamer import Pad, Played, Shot, log_of, named_keys, parts_of, play, uses_mouse
+from zerodive.gamer import Book, Gamer, Pad, Played, Shot, controls, is_running, log_of, named_keys, parts_of, play, uses_mouse
 from zerodive.program import Program, Refused, TooSlow, Wish
 from zerodive.system import MAC
 
@@ -108,6 +111,115 @@ def test_the_words_of_a_game_name_its_keys():
     assert named_keys("[◀] [▶] [▲] [▼] or WASD fly the UFO.\nHold [Space] over a sheep") == ["up", "down", "left", "right", "space"]
     assert named_keys("Dodge with [A]/[D] or the arrow keys.") == ["up", "down", "left", "right"]
     assert named_keys("Click the piece") == [] and uses_mouse("Click the piece") and not uses_mouse("Hold [Up] for gas")
+
+
+@pytest.mark.parametrize("words, keys", [
+    ("Time left: 1:30", []), ("3 lives left, press Space", ["space"]), ("Moves left: 12\nLevel up!", []), ("Play the one on the left right now", []), ("Count down: 3", []),
+    ("Controls: ArrowLeft, ArrowRight, Space, q", ["left", "right", "space", "q"]), ("Press up to jump", ["up"]), ("W, A, S and D steer it", ["w", "a", "s", "d"]),
+    ("A boat is yours. Turn it with Q and E", ["q", "e"]), ("The right arrow key moves it, but never press Enter", ["right"]), ("Left/Right: move", ["left", "right"]),
+])
+def test_words_that_are_no_keys(words, keys):
+    assert named_keys(words) == keys
+
+
+def test_what_the_user_says_about_the_keys_counts_first():
+    assert controls("Steer with the left and right arrow keys. The mouse is disabled.", "Time left: 20\nClick to fire, press Space") == (["left", "right"], False)
+    assert controls("Play this game", "Jump with Space") == (["space"], False)
+    assert controls("Play this, it goes with the mouse", "Time left: 20") == ([], True)
+
+
+@pytest.mark.parametrize("said, runs", [("The boat game is already running. Win it", True), ("It has already started", True), ("Play this game", False), ("Go running with the fox", False), ("Play on, but don't restart it", True)])
+def test_the_user_says_that_it_runs(said, runs):
+    assert is_running(said) == runs
+
+
+class Clock:
+    now = 0.0
+
+    def __call__(self):
+        self.now += 1e-5
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += max(seconds, 0.004)
+        time.sleep(0.0005)
+
+
+RIDE = """
+def step(t):
+    apples = [a for a in find((220, 60, 50), near=40, least=60, name="apple") if a.y < H - 60]
+    basket = find((214, 160, 70), near=30, least=300, name="basket")
+    if apples and basket:
+        goal = max(apples, key=lambda a: a.y)
+        if abs(goal.x - basket[0].x) > 14:
+            hold("right" if goal.x > basket[0].x else "left")
+"""
+
+
+def running(tmp_path, ask, goal=3, said=None):
+    from bench.running_game import Orchard
+    clock, told = Clock(), []
+    place = Orchard(2, clock, clock.sleep)
+    place.GOAL = goal
+    g = Gamer(Book("orchard", tmp_path), place, ask, told.append)
+    g.hint = place.SAID if said is None else said
+    return place, g, told
+
+
+def test_a_running_round_is_played_soon_and_without_a_rest_to_watch(tmp_path):
+    asked = []
+
+    def ask(system, text, images, think, check=None):
+        asked.append((think, check is not None, "RUNNING ALREADY" in system))
+        return '{"won": true, "progress": 100, "why": "ok"}' if check is None else f"RULES: catch\nPLAN: go there\n```python{RIDE}```"
+    place, g, told = running(tmp_path, ask)
+    rounds = g.learn(3)
+    assert len(rounds) == 1 and rounds[0].won and place.score == 3      # the user asked for this round and no other
+    assert asked[0] == (False, True, True)                              # quickly, and beside the game
+    assert {k for _, k in place.pressed} == {"left", "right"} and place.pressed[0][0] < 1.5 and not place.keys
+    assert g.book.source and (tmp_path / "orchard.game.json").exists()
+
+
+def test_a_better_program_takes_over_while_the_round_goes_on(tmp_path):
+    answers = ["def step(t):\n    note('waits')", RIDE]
+
+    def ask(system, text, images, think, check=None):
+        if check is None:
+            return '{"won": true, "progress": 100, "why": "ok"}'
+        return f"CHANGE: now it moves\n```python\n{answers.pop(0) if len(answers) > 1 else answers[0]}\n```"
+    place, g, told = running(tmp_path, ask, goal=12)
+    rounds = g.learn(1)
+    assert place.score == 12 and g.book.source.strip() == RIDE.strip()
+    assert any("waits" in w for _, w in rounds[0].log) and sum("now it moves" in w for w in told) >= 2
+
+
+def test_a_round_that_ends_before_there_is_a_program(tmp_path):
+    left = threading.Event()
+
+    def ask(system, text, images, think, check=None):
+        try:
+            while True:
+                check()
+                time.sleep(0.002)
+        except Exception:
+            left.set()
+            raise
+    place, g, _ = running(tmp_path, ask)
+    place.SECONDS = 20.0
+    rounds = g.learn(3)
+    assert len(rounds) == 1 and not g.book.source and not place.keys
+    assert left.wait(3)                                                 # and nobody goes on asking
+
+
+def test_a_broken_program_gives_way_to_the_next_one(tmp_path):
+    answers = ["n = 0\ndef step(t):\n    global n\n    n += 1\n    if n > 40:\n        x = [][1]", RIDE]
+
+    def ask(system, text, images, think, check=None):
+        if check is None:
+            return '{"won": true, "progress": 100, "why": "ok"}'
+        return f"PLAN: go\n```python\n{answers.pop(0) if len(answers) > 1 else answers[0]}\n```"
+    place, g, _ = running(tmp_path, ask, goal=12)
+    assert g.learn(1)[0].won and place.score == 12
 
 
 def test_a_reply_is_taken_apart():

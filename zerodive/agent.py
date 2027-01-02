@@ -29,7 +29,7 @@ from .result import Miss, Result
 from .runner import ITSELF, RISKY, Denied, Runner, View, _countless, _entry, _timeless
 from .second import Second
 from .script import Action, BadLine, Target, parse, place_named, remark, whole
-from .system import MAC, desktop
+from .system import LINUX, MAC, SYSTEM as THIS, desktop
 from .pointing import is_small, points, under
 from .quick import GUIDE as QUICK_GUIDE
 from .voice import means_stop, plain, unfinished
@@ -184,6 +184,15 @@ if MAC:
             ("Then press ctrl+c copies", "Then press cmd+c copies"), ("press ctrl+c in the next line", "press cmd+c in the next line"),
             ("a button on the taskbar, which comes up", "an app in the Dock, which comes up"), ("the mouse onto the taskbar;", "the mouse onto the Dock;"),
             ("- Your own small chat window", """- This is a Mac: shortcuts use cmd, not ctrl (cmd+c, cmd+t, cmd+w, cmd+space). "Taskbar" means the Dock. The menuitems at the end of the list are the menu bar at the top of the screen: click one, then look or click a name inside it. Closing a window leaves its app running; only when the user wants to quit the app, press cmd+q. The Finder shows files, System Settings the settings.
+- Your own small chat window""")):
+        assert _old in _INSTRUCTIONS, _old
+        _INSTRUCTIONS = _INSTRUCTIONS.replace(_old, _new)
+
+if LINUX:
+    for _old, _new in (
+            ("a Windows PC", "a Linux PC"),
+            ("a button on the taskbar, which comes up", "an app in the dock, which comes up"), ("the mouse onto the taskbar;", "the mouse onto the dock;"),
+            ("- Your own small chat window", """- This is Linux with the GNOME desktop: "taskbar" means the dock, press win opens the overview of all windows and apps, Files shows the files, and the settings are an app called Settings. In a terminal, copy and paste are ctrl+shift+c and ctrl+shift+v.
 - Your own small chat window""")):
         assert _old in _INSTRUCTIONS, _old
         _INSTRUCTIONS = _INSTRUCTIONS.replace(_old, _new)
@@ -620,7 +629,7 @@ _PAYS = re.compile(r"\b(?:card (?:no|num|number)\b|(?:credit|debit) card|cvc|cvv
 _FULL = re.compile(r"context|too long|too large|too many (?:input )?tokens|maximum.{0,30}(?:tokens|length)|answered 413", re.I)
 # The runner's notes are written for the model. These are the ones that mean something to the user, in their words.
 _TROUBLES = [(re.compile(pattern), words) for pattern, words in (
-    (r'"([^"\n]{1,80})" runs as administrator', r'"\1" runs as administrator, so Windows blocks my clicks and keys there'),
+    (r'"([^"\n]{1,80})" runs as administrator', r'"\1" runs as administrator, so ' + THIS + r' blocks my clicks and keys there'),
     (r'no installed app is called "([^"\n]+)"', r'No app called "\1" is installed'),
     (r'^(?:focus|close|minimize|maximize) "([^"\n]+)" .*no such window', r'"\1" is not open'),
     (r'nothing named (?:\w+ )?"([^"\n]+)" on screen', "I can't find \"\\1\" on the screen"),
@@ -1143,7 +1152,7 @@ class Agent:
         levels = self.model.levels
         model = Model(self.model.spec, "high" if levels is None or "high" in levels else self.model.effort)
         model.sleep, model.tick = self.hands.sleep, self.hands.check
-        return asker(model)
+        return asker(model, self._write)
 
     def run(self, task: str, during: str = "", exact=None, spoken: bool = False) -> Outcome:
         if not COMMAND.match(task.strip()):
@@ -1748,13 +1757,7 @@ class Agent:
         return seconds if self.runner.deadline is None else min(seconds, max(1.0, self.runner.budget(3600) / 2))
 
     def _came_by(self, seen: Scene | None, after: int, up_to: int | None = None) -> str:
-        """New words since the screen that the model was shown, also those that are gone again. A number that moves is none."""
-        if not seen:
-            return ""
-        known = self.runner._names(seen)
-        new = [e for e in self.runner.changes.events if e.seq > after and (up_to is None or e.seq <= up_to) and not known[self.runner._news_key(e.role, e.text)]
-               and re.search(r"[^\W\d_]{2}", _countless(e.text))]
-        return ", ".join(json.dumps(e.text[:90], ensure_ascii=False) + (f" (near {e.context[:60]})" if e.context else "") for e in new[-8:])
+        return self.runner.came_by(seen, after, up_to)
 
     def _quick(self, task: str, marked: list = ()) -> bool:
         """"open notepad" and "press it" need no model."""
@@ -2430,7 +2433,7 @@ class Agent:
         """Nothing of ours reaches this window, so tell the user what is left for them."""
         left = (f'Please click "{name[:60]}" yourself' if name and verb in ("click", "doubleclick", "rightclick") else
                 f"Please {verb} it yourself" if verb in ("close", "minimize", "maximize") else "Please do that part yourself")
-        return f"{title[:60]} runs as administrator, and Windows blocks my clicks and keys there. {left}."
+        return f"{title[:60]} runs as administrator, and {THIS} blocks my clicks and keys there. {left}."
 
     # --- the loop -------------------------------------------------------------------------
     def _loop(self, marked: list = ()) -> None:
@@ -2766,8 +2769,8 @@ class Agent:
                                 late = ""
                             if late == "content" and action.verb == "quick":
                                 late = ""            # a program finds its controls anew, and is told what changed meanwhile
-                            if late == "content" and action.verb == "rhythm":
-                                late = ""            # a running song moves all the time, and the player looks for itself
+                            if late == "content" and action.verb in ("rhythm", "play", "steer"):
+                                late = ""            # a running song or game moves all the time, and the player looks for itself
                             if late == "content" and self._same_one(action, scene):
                                 self._write(same_control=action.raw)
                                 late = ""

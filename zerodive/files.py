@@ -6,7 +6,7 @@ import re
 import time
 from pathlib import Path
 
-from .system import MAC
+from .system import LINUX, MAC, desktop
 
 LOADING = (".crdownload", ".part", ".partial", ".download", ".opdownload", ".tmp")       # what browsers call a file that is still coming
 _SKIP = {"node_modules", "__pycache__", "site-packages", "venv"}
@@ -16,6 +16,8 @@ _KNOWN = {"Downloads": "{374DE290-123F-4565-9164-39C4925E467B}", "Desktop": "{B4
 
 def folder(name: str) -> Path:
     """Where Windows really keeps it: Documents may be in OneDrive or on another drive."""
+    if LINUX:
+        return desktop.known_folder(name)
     if not MAC:
         import ctypes
         import uuid
