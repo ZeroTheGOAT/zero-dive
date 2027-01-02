@@ -15,8 +15,8 @@ import numpy as np
 from .aim import Aimer, Scenery, arrival, look_of, lit, figures, lit_balls, named_look, pick, playfield, recolour, see, set_colour, tiny, trainer
 from .eyes import ACTIONABLE, Control, Scene, changed_fraction, words_of
 from .result import Miss, Result, Unseen
-from .navigation import steer
 from .rhythm import Lanes, Rings
+from .snake import ARROWS, Snake, find_board
 from .script import THING, Action, Target, colour_of
 from .shapes import CODES, Shape, colours, ink, moved_to, shapes
 from .system import MAC, desktop
@@ -25,7 +25,6 @@ from . import webosu
 
 ROUND = ("circle", "disc", "disk", "ball", "dot")
 SQUARE = ("box", "square", "rectangle")
-ARROWS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 ON, OFF = ("on", "yes", "true", "checked", "ticked", "tick", "check"), ("off", "no", "false", "unchecked", "untick", "uncheck")
 
 
@@ -1319,120 +1318,51 @@ class Reflex:
 
     # --- steering -----------------------------------------------------------------------------
     def do_steer(self, a: Action) -> Result:
-        """Lead a snake over its board with the arrow keys, to one thing after the other, around its own tail."""
+        """Lead a snake over its board with the arrow keys, to one thing after the other, around walls and its own tail."""
         self._ready()
         self._last_click = None
         scene = self.eyes.scene()
         if not scene.window:
             return Result("fail", "no window is in front")
+        if a.words[0] == a.words[1]:
+            return Result("fail", "the snake and what it goes for need two different colours", look=True)
         hwnd, marks, area = scene.window.hwnd, self._marks_of(scene), self._page(scene)
-        board = self._board(area, a.words[1])
-        if not board:
-            return Result("fail", f"no board with a {a.words[1]} thing on it was found", look=True)
-        left, top, cell, wide, high = board
-        if wide > 256 or high > 256 or a.words[0] == a.words[1]:
-            return Result("fail", "ambiguous board size or colours", look=True)
-        xs = ((np.arange(wide) + 0.5) * cell).astype(int)
-        ys = ((np.arange(high) + 0.5) * cell).astype(int)
-        period = .06
-        way = None                           # where the snake is going
-        body: set = set()
-        head = target = None
-        eaten = 0
-        start = moved = checked = time.perf_counter()
-        limit = self.budget(150)
+        found, end = None, time.perf_counter() + 0.5
+        while not found and time.perf_counter() < end:      # the thing may be between two places just then
+            img, actual = self.eyes.screen.crop(area)
+            found = find_board(img, *a.words[:2])
+            self.hands.sleep(0.02)
+        if not found:
+            nothing = f"no board with a {a.words[1]} thing on it was found"
+            if MAC or not self.thinker():
+                return Result("fail", nothing, look=True)
+            return self.do_play(Action("play", raw="play"))      # the game goes on meanwhile, so it is not asked again what to do
+        box, grounds, step = found
+        rect = box[0] + actual[0], box[1] + actual[1], box[2] + actual[0], box[3] + actual[1]
+        snake, last = Snake(*a.words[:2], grounds, step), None
+        start = checked = looked = time.perf_counter()
+        limit, pause = self.budget(150), 0.7
         while time.perf_counter() - start < limit:
-            self.hands.sleep(min(.012, max(.005, period / 8)))
+            self.hands.sleep(0.008)
             now = time.perf_counter()
             if self.hands.meddled or desktop.foreground() != hwnd:
                 return Result("fail", "control or window changed during steering", taken=True)
-            if now - checked > 0.5:
-                checked = now
+            if now - max(checked, snake.moved) > pause:      # reading the page takes a while, and a snake that moves would run into something meanwhile
                 if not self._same_page(marks, hwnd):
-                    return Result("weak", f"observed {eaten} before the page changed. Check the score", after="list")
-            img, _ = self.eyes.screen.crop((left, top, left + int(cell * wide), top + int(cell * high)))
-            if xs[-1] >= img.shape[1] or ys[-1] >= img.shape[0]:
+                    return Result("weak", f"observed {snake.eaten} before the page changed. Check the score", after="list")
+                checked = time.perf_counter()
+                pause = max(0.7, 4 * (checked - now))
+            img, seen = self.eyes.screen.crop(rect)
+            if seen != rect:
                 return Result("fail", "the board moved or was clipped", look=True)
-            # Classify only the centres. The ground found by _board has code zero.
-            codes = colours(img[np.ix_(ys, xs)])
-            goals = np.argwhere(codes == CODES[a.words[1]])
-            snake = {(x, y) for y, x in np.argwhere(codes == CODES[a.words[0]]).tolist()}
-            if len(goals) != 1 or not snake:
-                continue                     # between two pictures
-            gy, gx = goals[0].tolist()
-            goal = gx, gy
-            walls = {(x, y) for y, x in np.argwhere(codes != 0).tolist()} - snake - {goal}
-            if target and goal != target and target in snake and target not in body:
-                eaten += 1
-                if eaten >= a.amount:
-                    return Result("ok", f"got {eaten}", after="list")
-            changed = goal != target
-            target = goal
-            new = snake - body
-            if len(new) == 1 and body and len(snake & body) >= len(body) - 2:
-                spot = next(iter(new))
-                if head and abs(spot[0] - head[0]) + abs(spot[1] - head[1]) == 1:
-                    way = spot[0] - head[0], spot[1] - head[1]
-                    period = .7 * period + .3 * min(.5, now - moved)
-                elif way is None or head is None:
-                    back = [d for d in ARROWS.values() if (spot[0] - d[0], spot[1] - d[1]) in body]
-                    way = back[0] if len(back) == 1 else way
-                head, moved, changed = spot, now, True
-            elif new or not body:
-                if now - moved > 0.05 or not body:
-                    head, way, moved, changed = None, None, now, False      # it began again
-                    self._set_off(snake, goal, wide, high, walls)
-            elif now - moved > 1.6:          # it stands still
-                moved = now
-                self._set_off(snake, goal, wide, high, walls)
-            body = snake
-            if head and changed:
-                d = self._next_step(head, goal, snake, way, wide, high, walls)
-                if d and d != way:
-                    self._check_time()
-                    self.hands.press(next(k for k, v in ARROWS.items() if v == d))
-        return Result("weak" if eaten else "fail", f"got {eaten} in {limit:g} seconds", after="list")
-
-    def _set_off(self, snake: set, goal: tuple, wide: int, high: int, walls=()) -> None:
-        """Start across the body only if either possible head can make that move."""
-        lying = len({y for _, y in snake}) == 1
-        axis = 0 if lying else 1
-        ends = [f(snake, key=lambda p: p[axis]) for f in (min, max)]
-        choices = ("up", "down") if lying else ("left", "right")
-        point, middle = ends[0][1-axis], (high if lying else wide) / 2
-        if goal[1-axis] > point or goal[1-axis] == point and point <= middle:
-            choices = choices[::-1]
-        for key in choices:
-            dx, dy = ARROWS[key]
-            if all(0 <= x+dx < wide and 0 <= y+dy < high and (x+dx, y+dy) not in walls
-                   and (x+dx, y+dy) not in snake for x, y in ends):
+            if img is last or last is not None and now - looked < 0.2 and np.array_equal(img, last):
+                continue                         # nothing has moved since
+            last, looked = img, now
+            key = snake.see(img, now)
+            if snake.eaten >= a.amount:
+                return Result("ok", f"got {snake.eaten}", after="list")
+            if key:
                 self._check_time()
                 self.hands.press(key)
-                return
+        return Result("weak" if snake.eaten else "fail", f"got {snake.eaten} in {limit:g} seconds", after="list")
 
-    _next_step = staticmethod(steer)
-
-    def _board(self, area, colour: str) -> tuple[int, int, float, int, int] | None:
-        """The squares of a board: left, top, size of a square, how many across and down. Told by the plain ground around the thing on it."""
-        img, actual = self.eyes.screen.crop(area)
-        found = shapes(img, actual[:2], (), colour, least=10, most=0.3)
-        if not found:
-            return None
-        s = max(found, key=lambda s: _area(s.rect))
-        x, y = s.rect[0] - actual[0] + 1, s.rect[1] - actual[1] + 1        # the corner beside a round thing
-        ground = None
-        for dx, dy in ((0, 0), (s.size - 3, 0), (0, s.size - 3), (s.size - 3, s.size - 3), (-6, s.size // 2)):
-            px, py = min(max(x + dx, 0), img.shape[1] - 1), min(max(y + dy, 0), img.shape[0] - 1)
-            if not colours(img[py:py + 1, px:px + 1])[0, 0]:
-                ground = img[py, px].astype(np.int16)
-                break
-        if ground is None:
-            return None
-        same = np.abs(img.astype(np.int16) - ground).max(axis=2) <= 3
-        across, down = same.sum(axis=0), same.sum(axis=1)
-        xs, ys = np.nonzero(across > 0.25 * across.max())[0], np.nonzero(down > 0.25 * down.max())[0]
-        l, r, t, b = int(xs[0]), int(xs[-1]) + 1, int(ys[0]), int(ys[-1]) + 1
-        wide, high = round((r - l) / (s.size + 2)), round((b - t) / (s.size + 2))
-        if wide < 4 or high < 4:
-            return None
-        return l + actual[0], t + actual[1], (r - l) / wide, wide, high

@@ -1152,7 +1152,7 @@ class Agent:
         levels = self.model.levels
         model = Model(self.model.spec, "high" if levels is None or "high" in levels else self.model.effort)
         model.sleep, model.tick = self.hands.sleep, self.hands.check
-        return asker(model)
+        return asker(model, self._write)
 
     def run(self, task: str, during: str = "", exact=None, spoken: bool = False) -> Outcome:
         if not COMMAND.match(task.strip()):
@@ -1757,13 +1757,7 @@ class Agent:
         return seconds if self.runner.deadline is None else min(seconds, max(1.0, self.runner.budget(3600) / 2))
 
     def _came_by(self, seen: Scene | None, after: int, up_to: int | None = None) -> str:
-        """New words since the screen that the model was shown, also those that are gone again. A number that moves is none."""
-        if not seen:
-            return ""
-        known = self.runner._names(seen)
-        new = [e for e in self.runner.changes.events if e.seq > after and (up_to is None or e.seq <= up_to) and not known[self.runner._news_key(e.role, e.text)]
-               and re.search(r"[^\W\d_]{2}", _countless(e.text))]
-        return ", ".join(json.dumps(e.text[:90], ensure_ascii=False) + (f" (near {e.context[:60]})" if e.context else "") for e in new[-8:])
+        return self.runner.came_by(seen, after, up_to)
 
     def _quick(self, task: str, marked: list = ()) -> bool:
         """"open notepad" and "press it" need no model."""
@@ -2775,8 +2769,8 @@ class Agent:
                                 late = ""
                             if late == "content" and action.verb == "quick":
                                 late = ""            # a program finds its controls anew, and is told what changed meanwhile
-                            if late == "content" and action.verb == "rhythm":
-                                late = ""            # a running song moves all the time, and the player looks for itself
+                            if late == "content" and action.verb in ("rhythm", "play", "steer"):
+                                late = ""            # a running song or game moves all the time, and the player looks for itself
                             if late == "content" and self._same_one(action, scene):
                                 self._write(same_control=action.raw)
                                 late = ""

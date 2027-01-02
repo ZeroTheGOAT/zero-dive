@@ -227,7 +227,7 @@ def main() -> int:
             def permission(answer, choices="\n\nAllow it?"):
                 """Ask like the agent does, answer like a user does."""
                 got = []
-                asking = threading.Thread(target=lambda: got.append(app._confirm('ZeroDive wants to click "Send"\nin "Mail"' + choices)))
+                asking = threading.Thread(target=lambda: got.append(app._confirm('Can I click "Send"?\nin "Mail"' + choices)))
                 asking.start()
                 time.sleep(0.4)
                 answer()

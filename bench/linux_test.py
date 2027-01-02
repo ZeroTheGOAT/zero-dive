@@ -708,7 +708,72 @@ def app() -> int:
     os._exit(1 if bad else 0)
 
 
-def hidden(part: str, shots: str) -> tuple[int, str]:
+def mcp() -> int:
+    """ZeroDive as the tool of another program: a plain client talks to it as an AI program would."""
+    place = Path(os.environ["ZERODIVE_TEST"])
+    log = place / "window.log"
+    log.touch()
+    helpers = [_shell(place)]
+    sys.path.insert(0, str(ROOT))
+    bad = []
+
+    def check(what: str, good, note="") -> None:
+        print(("  ok    " if good else "  FAIL  ") + what + (f"   {note}" if note != "" else ""), flush=True)
+        if not good:
+            bad.append(what)
+
+    told = lambda kind: [x[1] for x in map(json.loads, log.read_text(encoding="utf-8").splitlines()) if x[0] == kind]
+    try:
+        if not _started(place):
+            check("the extension answers", False, f"see {place}/shell.log")
+            return 1
+        helpers.append(subprocess.Popen([sys.executable, __file__, "window", str(log)], stderr=subprocess.DEVNULL))
+        tool = subprocess.Popen([sys.executable, "-m", "zerodive.mcp", "--only", TITLE, "--log", str(place / "calls.jsonl")], cwd=ROOT,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+        helpers.append(tool)
+        number = 0
+
+        def ask(method: str, **params):
+            nonlocal number
+            number += 1
+            tool.stdin.write(json.dumps({"jsonrpc": "2.0", "id": number, "method": method, "params": params}) + "\n")
+            tool.stdin.flush()
+            reply = json.loads(tool.stdout.readline())
+            assert reply["id"] == number, reply
+            return reply["result"]
+
+        def use(name: str, **given) -> tuple[str, list]:
+            content = ask("tools/call", name=name, arguments=given)["content"]
+            return "\n".join(c["text"] for c in content if c["type"] == "text"), [c for c in content if c["type"] == "image"]
+
+        check("it introduces itself", ask("initialize", protocolVersion="2025-06-18", capabilities={}, clientInfo={})["serverInfo"]["name"] == "zerodive")
+        check("it names its tools", [t["name"] for t in ask("tools/list")["tools"]] == ["screen", "steps", "guide"])
+        words, _ = use("screen")
+        check("the controls are told", all(x in words for x in (TITLE, 'button "Oat milk"', 'checkbox "Gift wrap"')), words[:200])
+        words, _ = use("steps", lines='click "Rye bread"\nset "Gift wrap" on')
+        check("two steps in one call", told("click") == ["Rye bread"] and told("check") == [True], words[:300])
+        check("the new screen comes along", "The screen now:" in words and 'button "Oat milk"' in words)
+        found = re.search(r"#(\d+) edit", words)
+        words, _ = use("steps", lines=f'type #{found[1]} "Ines"' if found else "")
+        check("typing into a field by its number", told("text")[-1:] == ["Ines"], words[:300])
+        words, pictures = use("screen", picture=True)
+        check("a picture on request", len(pictures) == 1 and len(pictures[0]["data"]) > 2000)
+        words, _ = use("steps", lines='click "Nobody"\nclick "Oat milk"')
+        check("nothing is done behind a step that failed", "-> fail" in words and told("click") == ["Rye bread"], words[:300])
+        words, _ = use("steps", lines='open "Files"')
+        check("other programs stay closed with --only", words.startswith("Nothing was done"), words[:200])
+        tool.stdin.close()
+        check("it ends with the other program", tool.wait(10) is not None)
+        calls = [json.loads(x) for x in (place / "calls.jsonl").read_text(encoding="utf-8").splitlines()]
+        check("the calls are written down", len(calls) == 6, [(c["tool"], c["ms"], c["characters"]) for c in calls])
+    finally:
+        for p in reversed(helpers):
+            p.terminate()
+    print(f"\n{len(bad)} failed" if bad else "\nall good", flush=True)
+    return 1 if bad else 0
+
+
+def hidden(part: str, shots: str = "", script: str = __file__, patience: float = 100) -> tuple[int, str]:
     """Run one part in a desktop of its own."""
     place = Path(tempfile.mkdtemp(prefix=f"zerodive-{part}-"))
     if part != "app":                                        # there the installer does it
@@ -728,10 +793,10 @@ def hidden(part: str, shots: str) -> tuple[int, str]:
     (eye / "extension.js").write_text(EYE_JS)
     (eye / "metadata.json").write_text(json.dumps({"uuid": EYE, "name": "Eye", "description": "For a test.", "shell-version": [str(n) for n in range(45, 60)]}))
     steps = (f"gsettings set org.gnome.shell enabled-extensions \"['{"', '".join([EYE] + [UUID] * (part != "app"))}']\" && gsettings set org.gnome.shell welcome-dialog-last-shown-version 99 && "
-             f"gsettings set org.gnome.desktop.interface toolkit-accessibility true && exec '{sys.executable}' '{__file__}' inside-{part}")
+             f"gsettings set org.gnome.desktop.interface toolkit-accessibility true && exec '{sys.executable}' '{script}' inside-{part}")
     with open(place / "errors.log", "w") as errors:
         try:
-            done = subprocess.run(["dbus-run-session", "--", "bash", "-c", steps], env=env, timeout=100, stdout=subprocess.PIPE, stderr=errors, text=True)
+            done = subprocess.run(["dbus-run-session", "--", "bash", "-c", steps], env=env, timeout=patience, stdout=subprocess.PIPE, stderr=errors, text=True)
             failed, out = done.returncode, done.stdout
         except subprocess.TimeoutExpired as e:
             failed, out = 1, (e.stdout or b"").decode() + "\nit did not come to an end"
@@ -744,13 +809,13 @@ def hidden(part: str, shots: str) -> tuple[int, str]:
 
 def main() -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("part", nargs="*", default=[], help="control, bar, app; all without one")
+    p.add_argument("part", nargs="*", default=[], help="control, bar, app, mcp; all without one")
     p.add_argument("--shots", default="", help="a folder for pictures of the bar")
     args = p.parse_args()
     shots = str(Path(args.shots).resolve()) if args.shots else ""
     if shots:
         Path(shots).mkdir(parents=True, exist_ok=True)
-    parts, done = args.part or ["control", "bar", "app"], {}
+    parts, done = args.part or ["control", "bar", "app", "mcp"], {}
     threads = [threading.Thread(target=lambda x=x: done.update({x: hidden(x, shots)})) for x in parts]
     for t in threads:
         t.start()
@@ -764,4 +829,4 @@ if __name__ == "__main__":
     if sys.argv[1:2] == ["window"]:
         window(sys.argv[2])
     else:
-        raise SystemExit({"inside-control": control, "inside-bar": bar, "inside-app": app}.get("".join(sys.argv[1:2]), main)())
+        raise SystemExit({"inside-control": control, "inside-bar": bar, "inside-app": app, "inside-mcp": mcp}.get("".join(sys.argv[1:2]), main)())

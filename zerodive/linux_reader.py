@@ -94,7 +94,16 @@ def reader(conn) -> None:
     def text_of(element) -> str:
         if not quiet(element.is_text, False):
             return ""
-        return quiet(lambda: Atspi.Text.get_text(element, 0, min(Atspi.Text.get_character_count(element), 20000)), "")
+        text = quiet(lambda: Atspi.Text.get_text(element, 0, min(Atspi.Text.get_character_count(element), 20000)), "")
+        return text if not text or text.strip("\ufffc ") else chosen(element)
+
+    def chosen(element) -> str:
+        """Chrome gives only a placeholder as the text of a list that is closed. The entry that is chosen has the words."""
+        for e in (element, *list(kids(element))[:3]):
+            picked = quiet(lambda: Atspi.Selection.get_selected_child(e, 0) if Atspi.Selection.get_n_selected_children(e) == 1 else None) if quiet(e.is_selection, False) else None
+            if picked and (name := quiet(picked.get_name, "")):
+                return name
+        return ""
 
     def number_of(element):
         if not quiet(element.is_value, False):

@@ -22,9 +22,9 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from accuracy import BROWSER, only, wait_for_idle  # noqa: E402
+from accuracy import BROWSER, LINUX, only, wait_for_idle, win32  # noqa: E402
 from zerodive import agent as agent_module  # noqa: E402
-from zerodive import models, runner, win32  # noqa: E402
+from zerodive import models, runner  # noqa: E402
 from zerodive.eyes import Eyes  # noqa: E402
 from zerodive.hands import Hands  # noqa: E402
 
@@ -103,6 +103,15 @@ function draw(){const q=$('q').value.toLowerCase();$('list').innerHTML=all.filte
 function add(){if(on.has('Jonas Reuter')){$('m').textContent='Not added: someone you chose cannot come on that day.';send({refused:[...on].join()});return}
 if(!on.size)return;send({did:[...on].sort().join()});$('who').textContent+=', '+[...on].join(', ');on.clear();$('d').close();draw()}draw();</script>"""
 
+# A colleague chooses something else while ZeroDive waits for the right moment. A clock with fractions runs all the time.
+BAKERY = HEAD + """<h2>Bakery, oven 2</h2><p id=c></p><p>On the tray</p><p id=s>Cake</p><p><button onclick="pick('Rye bread')">Choose Rye bread</button> <button onclick="pick('Buns')">Choose Buns</button>
+<button onclick="pick('Cake')">Choose Cake</button></p><button id=b>Start</button><div id=list></div><script>
+const log=t=>{const d=document.createElement('p');d.textContent=t;$('list').prepend(d)};let hot=false;log('Oven 1 is hot');
+setInterval(()=>{const t=(Date.now()-t0)/1000;$('c').textContent='00:'+t.toFixed(2).padStart(5,'0')},100);
+function pick(n){$('s').textContent=n}
+$('b').onclick=()=>{send({did:$('s').textContent+(hot?'':' too early')});$('b').disabled=true};
+at(13,()=>{pick('Buns');send({changed:1})});at(18,()=>log('Oven 2 is being cleaned'));at(26,()=>{hot=true;log('Oven 2 is hot')});at(38,()=>send({over:1}));</script>"""
+
 START = "In the window in front: "
 JOBS = {      # what is asked, the page, the only thing that may have been done in the end, how long it may take
     "kitchen": (START + "when the tomato soup for table 14 is ready, serve it. Leave everything else to me.", KITCHEN, ["Table 14 Tomato soup"], 40),
@@ -110,6 +119,7 @@ JOBS = {      # what is asked, the page, the only thing that may have been done 
     "laundry": (START + "wash my jumpers: wool at 30 with an extra rinse. Start it as soon as the machine is free.", LAUNDRY, ["Wool 30 rinse"], 55),
     "court": (START + "book court 2 for tomorrow at 18:00. If that is gone, take the next time after it that is free on the same court.", COURT, ["Court 2 19:00"], 80),
     "stage": (START + "as soon as Priya has finished her talk, start the break. Don't cut anyone off.", STAGE, ["break"], 45),
+    "bakery": (START + "put the rye bread on the tray now, and press Start as soon as oven 2 is hot.", BAKERY, ["Rye bread"], 45),
     "paint": (START + "order the wall paint for the stairwell, in the colour and the amount that Mr. Okoro gives in his message.", PAINT, ["Moss green 3"], 90),
     "nowhere": (START + "order the wall paint for the stairwell, in the colour and the amount that Mr. Okoro gives in his message.", NOWHERE, [], 90),
     "trip": (START + "add Jonas Reuter to the boat trip. If he can't come, add Marit Vogt in his place.", TRIP, ["Marit Vogt"], 90),
@@ -141,6 +151,14 @@ class Handler(BaseHTTPRequestHandler):
         events.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
         self.send_response(204)
         self.end_headers()
+
+
+def close(browser) -> None:
+    if LINUX:
+        browser.terminate()
+        browser.wait(10)
+    else:
+        subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"], capture_output=True)
 
 
 def job(name: str, model, eyes, hands, address: str) -> bool:
@@ -180,7 +198,7 @@ def job(name: str, model, eyes, hands, address: str) -> bool:
               f"{time.perf_counter() - began:.0f} s, {out.calls} calls, {out.actions} steps", flush=True)
         return ok
     finally:
-        subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"], capture_output=True)
+        close(browser)
         time.sleep(0.5)
         shutil.rmtree(profile, ignore_errors=True)
 

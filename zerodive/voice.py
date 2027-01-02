@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import base64
 import difflib
+import functools
 import gzip
 import hashlib
 import io
@@ -38,7 +39,7 @@ UNFINISHED = re.compile(r"(?:\b(?:uh+|um+|and|or|but|the|a|an|to|my|your|of|with
 STOP_WORDS = {"stop", "stop it", "stop that", "cancel", "cancel that", "wait stop", "stop stop", "stop now", "abort",
               "never mind", "nevermind", "zerodive stop", "zero dive stop", "stop zero dive", "please stop", "okay stop", "ok stop", "no stop"}
 YES = {"yes", "yes please", "yeah", "yep", "allow", "allow it", "yes allow it", "yes allow", "go ahead", "yes go ahead",
-       "do it", "yes do it", "confirm", "sure", "okay", "ok"}
+       "you can", "you may", "yes you can", "yes you may", "of course", "do it", "yes do it", "confirm", "sure", "okay", "ok"}
 NO = {"no", "nope", "no thanks", "don't", "do not", "deny", "no don't", "don't do it", "don't allow it", "no don't do it"} | STOP_WORDS
 
 
@@ -152,8 +153,10 @@ def permission(text: str, question: str, over: bool = False) -> bool | str | Non
         return False
     against = any(x in _AGAINST for x in core)
     first = question.strip().split("\n")[0]
-    label = set(plain(" ".join(re.findall(r'"(.*)"', first))).split())
-    known = label | {"do", "go", "ahead", "press", "click"}
+    asked = re.match(r"Can I (\w+)", first)             # "Can I run this command?": "yes, run it"
+    verb = {asked[1].lower()} if asked else set()
+    label = set(plain(" ".join(re.findall(r'"(.*)"', first))).split()) or verb
+    known = label | verb | {"do", "go", "ahead", "press", "click", "you", "can", "may", "command", "program"}
     if core and not against and firm:
         if core[0] in _SURE and set(core[1:]) <= known | _SURE:
             return True                  # "yes, reset it"
@@ -197,14 +200,45 @@ def joined(parts: list[str]) -> str:
     return " ".join([p.rstrip(".?!\u2026, ") if unfinished(p) else p for p in parts[:-1]] + parts[-1:])
 
 
+@functools.lru_cache(4096)
+def _sounds_like(a: str, b: str) -> float:
+    """How much of two words is the same, 0 to 1. Short words have to be equal: "no" is not "now"."""
+    if a == b:
+        return 1.0
+    if min(len(a), len(b)) < 4 or min(len(a), len(b)) / max(len(a), len(b)) < 0.6:
+        return 0.0
+    same = difflib.SequenceMatcher(None, a, b, autojunk=False).ratio()
+    return same if same >= 0.66 else 0.0
+
+
+def _own_words(words: list[str], own: list[str]) -> list[bool]:
+    """Which of these words ZeroDive has just said, in the same order. Speech services write its voice down a little differently:
+    "zero dive went" for "ZeroDive wants"."""
+    best = [[(0.0, 0, 0)] * (len(own) + 1) for _ in range(len(words) + 1)]       # letters in common, and the step that led here
+    for i in range(1, len(words) + 1):
+        for j in range(1, len(own) + 1):
+            found = max((best[i - 1][j][0], 1, 0), (best[i][j - 1][0], 0, 1))
+            for a, b in ((1, 1), (2, 1), (1, 2)):
+                if i >= a and j >= b:
+                    x, y = "".join(words[i - a:i]), "".join(own[j - b:j])
+                    if x and (same := _sounds_like(x, y)) and (a == b or same >= 0.8):
+                        found = max(found, (best[i - a][j - b][0] + same * len(y), a, b))
+            best[i][j] = found
+    known, i, j = [False] * len(words), len(words), len(own)
+    while i and j:
+        _, a, b = best[i][j]
+        if a and b:
+            known[i - a:i] = [True] * a
+        i, j = i - a, j - b
+    return known
+
+
 def without_echo(heard: str, saying: str) -> str:
     """What the user said while ZeroDive was talking: ZeroDive's own words, picked up by the microphone, are taken out."""
     if not saying:
         return heard
     words, own = [plain(x) for x in heard.split()], plain(saying).split()
-    known = [False] * len(words)
-    for a, _, size in difflib.SequenceMatcher(None, words, own, autojunk=False).get_matching_blocks():
-        known[a:a + size] = [True] * size
+    known = _own_words(words, own)
     if not words or not any(known):
         return heard
     if not known[0] and sum(known) / len(words) < 0.75:
@@ -215,7 +249,8 @@ def without_echo(heard: str, saying: str) -> str:
     while end and (not known[end - 1] or end > 1 and not known[end - 2]):
         end -= 1                         # a lone match such as "the" belongs to what the user said
     rest = " ".join(heard.split()[end:])
-    return rest if len(words) - end >= 2 or plain(rest) in STOP_WORDS | NO else ""
+    short = STOP_WORDS | NO | {"yes", "yeah", "yep"} - set(own)      # an answer of one word, unless ZeroDive has just said it
+    return rest if len(words) - end >= 2 or plain(rest) in short else ""
 
 
 class Line:
@@ -933,7 +968,7 @@ class Ear:
             live.names, live.changed = public or (lambda: []), self._words
         self._more: tuple = (0, 0)   # the sentence that still sounds unfinished
         self.saying = ""             # what ZeroDive itself is saying aloud
-        self.said_until = 0.0        # when it stopped
+        self._said_from = self.said_until = 0.0        # when it began and stopped
         self.interrupted = lambda: None   # the user talks over ZeroDive
         self.level = 0.0             # how loud the microphone is, for the window
         self._last_said = ""
@@ -942,6 +977,11 @@ class Ear:
         self.last_voice = time.perf_counter()
         self._blocks: queue.Queue = queue.Queue()
         self._stream = None
+        self._clean = None               # the microphone without the sound of the speakers, where the system can do that
+        self._cleaning = False           # it has begun
+        self._raw: deque = deque(maxlen=16)
+        self._raw_loud: deque = deque(maxlen=12)     # how loud it was there in the last 0.4 s
+        self._over_it: deque = deque(maxlen=14)      # which of the last blocks were the user, while ZeroDive talks
         self._jobs: queue.Queue = queue.Queue()
         self._reset()
         threading.Thread(target=self._listen, daemon=True).start()
@@ -957,19 +997,41 @@ class Ear:
             import sounddevice as sd
             self.last_voice = time.perf_counter()
             self._stream = sd.InputStream(samplerate=RATE, blocksize=BLOCK, channels=1, dtype="float32",
-                                          callback=lambda data, *_: self._blocks.put(data[:, 0].copy()))
+                                          callback=lambda data, *_: self._cleaning or self._blocks.put(data[:, 0].copy()))
             self._stream.start()
+            if sys.platform.startswith("linux"):
+                from .linux_sound import CleanMic
+                self._clean = CleanMic(RATE, BLOCK, self._cleaned, self._uncleaned, lambda: self._clear(True), lambda: self._clear(False))
             if self.live:
                 self.live.want(True)
 
     def close(self) -> None:
         stream, self._stream = self._stream, None
+        clean, self._clean = self._clean, None
+        if clean:
+            clean.close()
+        self._cleaning = False
         if stream:
             stream.stop()
             stream.close()
         if self.live:
             self.live.want(False)
         self._blocks.put(None)  # forget a half-spoken sentence
+
+    def _clear(self, on: bool) -> None:
+        self._raw.clear()
+        self._cleaning = on and self._stream is not None
+
+    def _uncleaned(self, block: np.ndarray) -> None:
+        self._raw_loud.append(float(np.sqrt(np.mean(block * block))))
+        self._raw.append(block)
+
+    def _cleaned(self, block: np.ndarray) -> None:
+        """The same moment twice: without the speakers, and as the microphone heard it, with how loud it was there around that time."""
+        if self._cleaning:
+            while len(self._raw) > 4:        # the two must not drift apart
+                self._raw.popleft()
+            self._blocks.put((block, self._raw.popleft() if self._raw else block, max(self._raw_loud, default=0.0)))
 
     def retire(self) -> None:
         """Another ear takes over. What was said already is still written down."""
@@ -1124,17 +1186,35 @@ class Ear:
                 self._reset()
                 self.level = 0.0
                 continue
+            block, raw, peak = block if isinstance(block, tuple) else (block, None, 0.0)
             loud = float(np.sqrt(np.mean(block * block)))
             self.level = max(loud, self.level * 0.8)
             sure = self.gate(block)
-            if self.saying and self._louder(loud):
+            voiced = 1
+            if raw is not None:
+                if self.saying or time.perf_counter() - self.said_until < 0.3:
+                    # What is left of ZeroDive's voice is far quieter than it was, or a burst of 0.2 s. Words of the user are neither.
+                    # The canceller needs a moment at the beginning of its voice.
+                    if loud < 0.2 * peak or time.perf_counter() - self._said_from < 0.8 and not self._sound:
+                        sure = 0.0
+                    self._over_it.append(sure >= self.START)
+                    voiced = sum(self._over_it)
+                    if voiced < 6 and not self._sound:
+                        sure = 0.0
+                    elif voiced >= 9 and self.saying:
+                        self._over_it.clear()
+                        self.interrupted()
+                    block = raw          # the canceller damages the words of a user who talks at the same time
+                else:
+                    self._over_it.clear()
+            elif self.saying and self._louder(loud):
                 self.interrupted()
                 if self.live and self._sound and (self.live.ready() or not (self.careful or self.backup)):
                     self._split()
             if not self._sound:
                 self._lead.append(block)
                 if sure >= self.START:
-                    self._sound, self._voiced, self._silent = list(self._lead), 1, 0
+                    self._sound, self._voiced, self._silent = list(self._lead), voiced, 0
                     self.last_voice = time.perf_counter()
                     self.started()
                     if self.scout:
@@ -1306,6 +1386,8 @@ class Ear:
         self._echo.clear()
         if text:
             self._last_said = text
+            if not self.saying:
+                self._said_from = time.perf_counter()
         elif self.saying:
             self.said_until = time.perf_counter()
         self.saying = text

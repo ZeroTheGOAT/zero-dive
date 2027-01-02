@@ -21,7 +21,7 @@ Right-click the bar, choose **Provider**, pick yours, and paste the key. DeepSee
 
 ## 3. Talk
 
-Say "open Calculator", "what is 47 times 12?" or "which button gives me the square root?". Say "stop" or press Esc to stop it. `Ctrl+Alt+G` turns the microphone on and off. The [guide](guide.md) has everything else; where it says taskbar, Ubuntu has the dock.
+Say "open Calculator", "what is 47 times 12?" or "which button gives me the square root?". Say "stop" or press Esc to stop it. `Ctrl+Alt+G` turns the microphone on and off. While the microphone is on, ZeroDive uses the echo canceller of PipeWire, so that it does not hear its own voice or a video that plays. The [guide](guide.md) has everything else; where it says taskbar, Ubuntu has the dock.
 
 ## What the extension does
 

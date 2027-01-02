@@ -32,7 +32,7 @@ FRESH = 0.05            # seconds that one reading of the screen may be used aga
 INPUTS = 400            # clicks and keys in one program
 POLL = 0.03
 
-_OWN = ("name", "value", "state", "role", "row", "enabled", "focused", "x", "y", "replace", "isdigit", "splitlines", "find")
+_OWN = ("name", "value", "state", "role", "row", "enabled", "focused", "x", "y", "replace", "isdigit", "isalpha", "isalnum", "isspace", "rstrip", "lstrip", "splitlines", "find")
 _ALLOWED = {*_METHODS, *_OWN} & (_ATTRIBUTES | set(_OWN))
 
 GUIDE = '''quick 40 ... end      a short program that this PC runs by itself for up to 40 seconds (1 to 120), reading the screen many times a second. Each of your replies takes seconds; this reacts at once. Use it for several steps whose controls you know, for a moment that passes quickly, and for anything that must be rechecked right before it is done. Write quick and the seconds on one line, the program on the next lines, and end alone on the last line:
@@ -297,6 +297,7 @@ class Quick:
         return self._scene
 
     _read = 0.0
+    _untrue = ""              # the last comparison in a check that did not hold
 
     def _looked_for(self, words: str, found) -> None:
         if found:
@@ -414,6 +415,8 @@ class Quick:
         until = min(self.clock() + max(float(seconds), 0), self.end - 0.05)
         while True:
             self._look(fresh=True)
+            if not self.did and self.r.put_back(self._scene):
+                self._look(fresh=True)
             new = [e for e in self.r.changes.events if e.seq > self._told]
             if new:
                 self._told = max(e.seq for e in new)
@@ -429,6 +432,8 @@ class Quick:
             item = x if isinstance(x, Item) else self.find(x) if isinstance(x, str) and not true else None
         except Miss:
             item = None
+        if not true:
+            self._untrue = f'{words[:100]} reads "{str(left)[:60]}"'
         if not true and item and item.role in ("combobox", "checkbox"):
             if self._unset.get(words, (None, 0))[0] != left:
                 self._unset[words] = left, self.clock()
@@ -582,12 +587,18 @@ class Quick:
         if not callable(check):
             raise Miss('final needs a check: final("name", check), where check is a function that reads the screen and tells whether everything is right')
         c = self._wanted(x, by, role)
+        if not self.did:                         # while the program was written or waited, something else may have been chosen
+            if self.r.put_back(self._scene):
+                c = self._wanted(x, by, role)
+            elif undone := self.r.replaced(self._scene):
+                raise Miss(undone)
         scene = self._scene
         key = c.role, c.name, _flat(by) or labels(scene.controls).get(c.id) or self._heading(scene, c)
         if self.pressed[key]:
             raise Miss(f'"{c.name[:60]}" was pressed by this program already. Look at what it brought before pressing it again')
+        self._untrue = ""
         if not check():
-            raise Miss(f'the check for "{c.name[:60]}" is not true, so it was not clicked')
+            raise Miss(f'the check for "{c.name[:60]}" is not true, so it was not clicked' + (f". In it, {self._untrue}" if self._untrue else ""))
         sent = self.r.hands.sent
         try:
             self._send(Action("click", target=self._aim(c), raw=f'click "{c.name[:60]}"'), f"final {self._named(c)}", c, by, check, quickly=True)

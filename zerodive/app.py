@@ -517,7 +517,7 @@ class App:
             waiting, self.unsaid = self.unsaid, []
             on = bool(self.ear and self.ear.on)
             if not self.greeted:
-                waiting.append(f"ZeroDive is ready. The microphone is {'on' if on else 'off'}. {HOTKEY} turns it {'off' if on else 'on'}. "
+                waiting.append(f"I'm ready. The microphone is {'on' if on else 'off'}. {HOTKEY} turns it {'off' if on else 'on'}. "
                                f"{TYPE_KEY} lets you type instead, and has the settings.")
             self.greeted = True
             self._announce(" ".join(waiting))
@@ -724,7 +724,7 @@ class App:
         c, wide = self.permit, self.card_wide - 2 * px(7)
         self.permit_until, self.permit_heard, self.permit_art = until, "", []
         what, *rest = question.strip().split("\n")
-        what = re.sub(r"^ZeroDive wants to ", "", what).strip().rstrip(".")
+        what = what.strip()
         where = rest.pop(0)[3:].strip('"') if rest and rest[0].startswith("in ") else ""
         what = re.sub(r'"(.*)"', "\u201c\\1\u201d", what)
         c.delete("all")
@@ -737,7 +737,7 @@ class App:
         plate(left, y, px(34), px(34), px(17), "#7a5a3c")
         on_canvas(c, left + px(17), y + px(17), SHIELD, px(17), HOT)
         x = left + px(44)
-        title = c.create_text(x, y - px(1), anchor="nw", width=right - x, text=f"{what[:1].upper()}{what[1:]}?", fill=INK, font=font(px(15), True))
+        title = c.create_text(x, y - px(1), anchor="nw", width=right - x, text=what, fill=INK, font=font(px(15), True))
         bottom = c.bbox(title)[3]
         if where:
             where = where if len(where) <= 38 else where[:37] + "\u2026"
@@ -1538,11 +1538,11 @@ class App:
 
         def show():
             self.waiting = kind
-            self.question = question if kind == "ask" else f"{question} Allow it? Yes or no?"     # with the whole command or message in it
+            self.question = question if kind == "ask" else f"{question}\nYes or no?"     # with the whole command or message in it
             if self.screen_reader:
                 self._announce(self.question if self.ear and self.ear.on or self.typing else f"{self.question} {TYPE_KEY} lets you type the answer.")
             elif self.mouth:
-                self.mouth.say(question.split("\n")[0] + (" Allow it?" if kind == "confirm" else ""))
+                self.mouth.say(question.split("\n")[0])
             if kind == "confirm":
                 self.permit_question = question
                 self._draw_permit(question, time.perf_counter() + seconds)

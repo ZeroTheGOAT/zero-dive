@@ -121,7 +121,7 @@ def main() -> int:
             key("<Escape>")
             check("and out of the settings, back to the other program", not panel.shown and not app.typing and wait(lambda: win32.pid_of(win32.foreground()) not in win32.OWN_PIDS), win32.foreground())
             n, got = len(heard), []
-            asking = threading.Thread(target=lambda: got.append(app._confirm('ZeroDive wants to type\nin "Terminal"\nwinget install vlc\n\nAllow it?')))
+            asking = threading.Thread(target=lambda: got.append(app._confirm('Can I install this?\nin "Terminal"\nwinget install vlc\n\nAllow it?')))
             asking.start()
             check("a question is read with all of the command", wait(lambda: any("winget install vlc" in x and "Yes or no" in x for x in heard[n:])), heard[n:])
             on_ui(app._call_keyboard)

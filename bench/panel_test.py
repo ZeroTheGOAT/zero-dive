@@ -314,7 +314,7 @@ def main() -> int:
             check("a right-click on the answer opens it too", panel.shown)
             right_click()
             got = []
-            asking = threading.Thread(target=lambda: got.append(app._confirm('ZeroDive wants to click "Send"\nin "Mail"\n\nAllow it?')))
+            asking = threading.Thread(target=lambda: got.append(app._confirm('Can I click "Send"?\nin "Mail"\n\nAllow it?')))
             asking.start()
             time.sleep(0.5)
             right_click()

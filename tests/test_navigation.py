@@ -2,9 +2,8 @@
 import pytest
 
 from test_reflex import blank, disc, play, GREEN, RED, PALE, DARK  # noqa: F401
-from zerodive.navigation import find_way
+from zerodive.navigation import find_way, steer
 from zerodive.reflex import ARROWS
-from zerodive.runner import Runner
 from zerodive.script import parse
 
 
@@ -30,22 +29,14 @@ def test_predicates_and_clockwise_ties_and_farthest():
 
 
 def test_obstacle_detour_and_never_reverse():
-    direction = Runner._next_step((2, 2), (4, 2), {(2, 2), (1, 2)}, (1, 0), 5, 4, {(3, 2), (2, 3)})
+    direction = steer((2, 2), (4, 2), {(2, 2), (1, 2)}, (1, 0), 5, 4, {(3, 2), (2, 3)})
     assert direction == (0, -1)
-    assert Runner._next_step((1, 1), (0, 1), {(1, 1)}, (1, 0), 3, 3, {(1, 0), (2, 1), (1, 2)}) is None
+    assert steer((1, 1), (0, 1), {(1, 1)}, (1, 0), 3, 3, {(1, 0), (2, 1), (1, 2)}) is None
 
 
 def test_avoid_food_that_would_leave_no_exit_and_use_open_space_instead():
     # Eating to the right leaves a growing body across the only exit.
-    assert Runner._next_step((1, 1), (2, 1), {(1, 1), (0, 1)}, (1, 0), 3, 4, {(2, 0), (2, 2)}) == (0, 1)
-
-
-def test_safe_first_turn_checks_both_ends_of_an_unidentified_snake(play):
-    r = play(blank)
-    r._set_off({(1, 1), (2, 1)}, (3, 0), 5, 4, {(2, 0)})
-    assert r.world.keys == ["down"]
-    r._set_off({(1, 1), (2, 1)}, (3, 0), 5, 4, {(2, 0), (1, 2)})
-    assert r.world.keys == ["down"]
+    assert steer((1, 1), (2, 1), {(1, 1), (0, 1)}, (1, 0), 3, 4, {(2, 0), (2, 2)}) == (0, 1)
 
 
 def test_steering_around_walls_with_delayed_motion(play):

@@ -426,7 +426,7 @@ def bar() -> None:
     @part
     def bar_question():
         got = []
-        threading.Thread(target=lambda: got.append(app._confirm('ZeroDive wants to click "Send"\nin "Mail"\nThis may send:\nHello\n\nAllow it, or for this task?')), daemon=True).start()
+        threading.Thread(target=lambda: got.append(app._confirm('Can I send this?\nin "Mail"\nHello\n\nAllow it, or for this task?')), daemon=True).start()
         until(lambda: app.waiting == "confirm", 3)
         time.sleep(0.5)
         photo("bar question")

@@ -34,7 +34,16 @@ def _read(stdout, inbox):
         inbox.put(None)
 
 
-def _stop(process):
+def _stop(process, kept=(), inbox=None):
+    """`kept`: the stored threads that hold the instructions. Codex takes them off the disk again, and ends only when that is done."""
+    with suppress(OSError, ValueError, queue.Empty):
+        left = {f"delete {n}": thread for n, thread in enumerate(kept)}
+        for n, thread in left.items():
+            process.stdin.write((json.dumps({"id": n, "method": "thread/delete", "params": {"threadId": thread}}) + "\n").encode())
+        process.stdin.flush()
+        end = time.monotonic() + 1.5
+        while left and inbox and (line := inbox.get(timeout=max(end - time.monotonic(), 0.001))) is not None:
+            left.pop(json.loads(line).get("id"), None)
     with suppress(OSError):
         process.stdin.close()
     try:
@@ -58,11 +67,13 @@ class _Server:
                                          cwd=Path.home(), env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         except OSError as e:
             raise ModelError("Could not start Codex. Check the Codex CLI installation.") from e
-        self.close = weakref.finalize(self, _stop, self.proc)
+        self.kept = []                   # see base()
         self.inbox = queue.Queue()
+        self.close = weakref.finalize(self, _stop, self.proc, self.kept, self.inbox)
         self.number = 0
         self.early = {}                  # answers that came before somebody waited for them
         self.ready = None                # the next thread, asked for ahead: its options and the number of that request
+        self.bases = {}                  # instructions -> the stored thread that holds them, or None when this Codex cannot do that
         self.patience = 30               # seconds for an answer
         threading.Thread(target=_read, args=(self.proc.stdout, self.inbox), daemon=True).start()
 
@@ -114,6 +125,29 @@ class _Server:
     def call(self, method, params, tick):
         return self.answer(self.ask(method, params), tick)
 
+    def base(self, options, tick) -> str | None:
+        """A stored thread with the instructions and nothing else. Every request goes to a copy of it: OpenAI then knows the instructions again and
+        counts them far less, which it does not do for a new thread. The copies, with the screens in them, are never stored."""
+        key = json.dumps(options, sort_keys=True)
+        if key not in self.bases:
+            self.bases[key] = None
+            try:
+                thread = self.call("thread/start", {**options, "ephemeral": False}, tick)["thread"]["id"]
+                self.kept.append(thread)
+                self.call("thread/inject_items", {"threadId": thread, "items": [
+                    {"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "The request follows."}]}]}, tick)
+                self.bases[key] = thread
+            except ModelError:           # an older Codex
+                if self.proc.poll() is not None:
+                    raise
+        return self.bases[key]
+
+    def _new(self, options) -> int:
+        """Ask for a thread for one request, and do not wait."""
+        if base := self.bases.get(json.dumps(options, sort_keys=True)):
+            return self.ask("thread/fork", {"threadId": base, "ephemeral": True, "excludeTurns": True, "sandbox": options["sandbox"], "approvalPolicy": options["approvalPolicy"]})
+        return self.ask("thread/start", options)
+
     def thread(self, options, tick) -> str:
         """A new thread for one request. The one that was prepared after the last request, when it is of the same kind."""
         ready, self.ready = self.ready, None
@@ -125,7 +159,8 @@ class _Server:
             return self.answer(ready[1], tick)["thread"]["id"]
         if prepared and "result" in prepared:
             self.ask("thread/unsubscribe", {"threadId": prepared["result"]["thread"]["id"]})
-        return self.call("thread/start", options, tick)["thread"]["id"]
+        self.base(options, tick)
+        return self.answer(self._new(options), tick)["thread"]["id"]
 
     def over(self, thread, turn, options) -> bool:
         """This request is done with. `turn`: it is still being answered, and nobody wants the rest. Nothing here waits. False when the server is gone."""
@@ -133,7 +168,7 @@ class _Server:
             if turn:
                 self.ask("turn/interrupt", {"threadId": thread, "turnId": turn})
             self.ask("thread/unsubscribe", {"threadId": thread})
-            self.ready = options, self.ask("thread/start", options)
+            self.ready = options, self._new(options)
         except ModelError:
             return False
         return True
@@ -256,7 +291,7 @@ class Client:
             if not thread:
                 server.connect(model.tick)
                 thread = server.thread(options, model.tick)
-            params = {"threadId": thread, "input": _input(text, image, earlier)}
+            params = {"threadId": thread, "input": _input(text, image, earlier), "environments": []}
             if effort:
                 params["effort"] = effort
             turn = server.call("turn/start", params, model.tick)["turn"]["id"]

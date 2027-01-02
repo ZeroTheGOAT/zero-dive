@@ -20,14 +20,14 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-from zerodive import win32  # noqa: E402
+from zerodive.system import LINUX, desktop as win32  # noqa: E402
 from zerodive.eyes import Eyes  # noqa: E402
 from zerodive.hands import Hands, Interrupted, Stopped  # noqa: E402
 from zerodive.agent import describe  # noqa: E402
 from zerodive.runner import Result, Runner, View  # noqa: E402
 from zerodive.script import parse  # noqa: E402
 
-BROWSER = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+BROWSER = "google-chrome" if LINUX else r"C:\Program Files\Google\Chrome\Application\chrome.exe"
 events: list[dict] = []
 
 PAGE = """<!doctype html><meta charset=utf-8><title>ZeroDive test page</title>
