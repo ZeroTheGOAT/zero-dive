@@ -91,7 +91,7 @@ def test_a_damaged_download_is_not_used(monkeypatch, tmp_path):
 def test_the_built_in_voice_speaks_until_the_natural_one_is_ready(monkeypatch):
     from zerodive import voice
     spoken = []
-    for name in ("_windows", "_mac"):
+    for name in ("_windows", "_mac", "_linux"):
         monkeypatch.setattr(voice.Mouth, name, lambda self: lambda text: spoken.append(("built-in", text)))
     mouth = voice.Mouth()
     monkeypatch.setattr(mouth.natural, "speak", lambda text, name, stopped, started, play: spoken.append((name, text)) or "")

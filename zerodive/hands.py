@@ -91,14 +91,14 @@ class Hands:
             self._own_key = time.perf_counter() + 0.2    # the Enter that sent the request may still be down
             self._forget_buttons()
         if LINUX:
-            keys.watch_esc(True)
+            keys.watch(True)
         keys.esc_down()  # forget an Esc pressed before the task
         self._armed = True
 
     def disarm(self) -> None:
         self._armed = False
         if LINUX:
-            keys.watch_esc(False)
+            keys.watch(False)
 
     def stop(self, reason: str) -> None:
         self._reason = reason

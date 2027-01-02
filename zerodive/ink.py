@@ -1,4 +1,4 @@
-"""Shapes that look drawn by hand, and a small wrapper around GDI+ (part of Windows) that paints them smoothly. For a Mac see mac_ink.py."""
+"""Shapes that look drawn by hand, and a small wrapper around GDI+ (part of Windows) that paints them smoothly. For the others see mac_ink.py and linux_ink.py."""
 from __future__ import annotations
 
 import ctypes
@@ -255,3 +255,5 @@ class Canvas(Shapes):
 
 if sys.platform == "darwin":
     from .mac_ink import Canvas  # noqa: E402, F811 - the same, painted by the Mac
+elif sys.platform.startswith("linux"):
+    from .linux_ink import Canvas  # noqa: E402, F811 - the same, painted with Cairo

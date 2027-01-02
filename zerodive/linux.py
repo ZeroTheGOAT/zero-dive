@@ -22,6 +22,8 @@ from .window import Rect, Window
 
 OWN_PIDS: set[int] = {os.getpid()}   # ZeroDive's own windows are never something to work on
 GHOSTS: set[int] = set()             # own windows that let every click through
+OWN = 1 << 40                        # our own windows: this and their X11 number, which stays the same when they are hidden and shown again
+INK = "ZeroDive ink"                 # the title of a canvas; every click goes through it
 EXTENSION = "zerodive@zerothegoat.github.io"
 SHELL = "io.github.zerothegoat.ZeroDive.Shell"
 SEARCHES: set[str] = set()           # apps are started directly here, without a search window
@@ -51,32 +53,48 @@ def call(name: str, path: str, face: str, method: str, kinds: str = "", *values,
 
 
 def _shell(method: str, kinds: str = "", *values):
-    """What our extension answers, or None while it is not there."""
+    """What our extension answers, or None while it is not there or takes too long."""
+    global _busy
     try:
-        return call(SHELL, "/" + SHELL.replace(".", "/"), SHELL, method, kinds, *values)[0]
-    except Exception:  # noqa: BLE001 - no session bus, no extension, or a Shell that is busy
+        answer = call(SHELL, "/" + SHELL.replace(".", "/"), SHELL, method, kinds, *values)[0]
+        _busy = False
+        return answer
+    except Exception as e:  # noqa: BLE001 - no session bus, no extension, or a Shell that is busy
+        _busy = "Timeout" in str(e)
         return None
 
 
-_NOTHING = {"windows": [], "screens": [], "pointer": [0, 0], "held": 0, "front": 0, "shell": False, "idle": 0, "copies": 0, "escs": 0}
+_NOTHING = {"windows": [], "screens": [], "pointer": [0, 0], "held": 0, "front": 0, "shell": False, "last": 0, "copies": 0, "escs": 0}
 _seen: tuple[float, dict] = (float("-inf"), _NOTHING)
+_known = _NOTHING                    # the last answer, for a Shell that is too busy to give a new one
+_busy = False
 _gone_until = 0.0                    # the extension did not answer: do not wait for it again at every look
 
 
 def look(fresh: float = 0.0) -> dict:
     """Everything the Shell says at this moment, at most `fresh` seconds old."""
-    global _seen, _gone_until
+    global _seen, _known, _gone_until
     now = time.perf_counter()
     if now - _seen[0] <= fresh:
         return _seen[1]
     if now < _gone_until:
         return _NOTHING
     told = _shell("Look")
+    if told is None and _busy:
+        return _known                # nothing moves while it is stuck
     if told is None:
         _gone_until = now + 1.0
         return _NOTHING
-    _seen = time.perf_counter(), json.loads(told)
-    return _seen[1]
+    made = json.loads(told)
+    for w in made["windows"]:
+        w["shell"] = w["id"]
+        if w["xid"] and w["pid"] in OWN_PIDS:
+            w["id"] = OWN + w["xid"]
+            if made["front"] == w["shell"]:
+                made["front"] = w["id"]
+    _known = made
+    _seen = time.perf_counter(), made
+    return made
 
 
 def _forget() -> None:
@@ -92,7 +110,8 @@ def _one(hwnd: int) -> dict | None:
 
 
 def _do(hwnd: int, what: str, numbers: tuple = ()) -> bool:
-    done = bool(_shell("Do", "tsai", hwnd, what, list(numbers))) if hwnd > 0 else False
+    w = _one(hwnd)
+    done = bool(_shell("Do", "tsai", w["shell"], what, list(numbers))) if w else False
     _forget()
     return done
 
@@ -209,7 +228,7 @@ def foreground() -> int:
     if now["shell"]:
         return taskbar()             # the overview or a menu of the Shell has the keyboard
     front = now["front"]
-    menu = next((w for w in now["windows"] if w["id"] == front and w["menu"]), None)
+    menu = next((w for w in now["windows"] if w["id"] == front and w["menu"] and w["pid"] not in OWN_PIDS), None)
     if menu:                         # the window that the menu belongs to
         return next((w["id"] for w in now["windows"] if w["pid"] == menu["pid"] and not w["menu"]), front)
     return front
@@ -218,7 +237,7 @@ def foreground() -> int:
 def root_at(x: int, y: int) -> int:
     now = look(SOON)
     for w in now["windows"]:
-        if w["id"] not in GHOSTS and w["here"] and not w["small"] and not w["desk"] and _inside(w["rect"], x, y):
+        if w["id"] not in GHOSTS and w["title"] != INK and w["here"] and not w["small"] and not w["desk"] and _inside(w["rect"], x, y):
             return w["id"]
     for s in now["screens"]:
         if _inside(s["rect"], x, y) and not _inside(s["room"], x, y):
@@ -293,7 +312,13 @@ def _dock_rect() -> Rect | None:
 
 # --- the screen ---------------------------------------------------------------------------------
 def _screens() -> list[dict]:
-    return look(1.0)["screens"] or [{"rect": [0, 0, 1920, 1080], "room": [0, 0, 1920, 1080], "main": True}]
+    if known := look(1.0)["screens"]:
+        return known
+    wide, high = 1920, 1080          # without the extension: one screen with GNOME's panel at the top
+    if os.environ.get("DISPLAY"):
+        from . import linux_x11
+        wide, high = linux_x11.size()
+    return [{"rect": [0, 0, wide, high], "room": [0, 40, wide, high], "main": True}]
 
 
 def screen_size() -> tuple[int, int]:
@@ -333,12 +358,12 @@ def held_buttons() -> int:
 
 # --- the user and the system --------------------------------------------------------------------
 def last_input() -> int:
-    """A number that is another one after every input, by anyone."""
-    return int(time.monotonic() * 1000 - look(0.002)["idle"]) // 20
+    """When the last input came, from anyone: in milliseconds of time.monotonic."""
+    return look(0.002)["last"]
 
 
 def idle_seconds() -> float:
-    return look()["idle"] / 1000
+    return max(time.monotonic() - look()["last"] / 1000, 0.0)
 
 
 def self_elevated() -> bool:
@@ -377,30 +402,35 @@ def missing_permissions(ask: bool = False) -> list[str]:
 
 
 def open_permission(name: str) -> None:
-    subprocess.Popen(["gnome-extensions-app"] if shutil.which("gnome-extensions-app") else ["xdg-open", "https://extensions.gnome.org/local/"])
+    """There is no page for it: the user has to log out and in once."""
 
 
 # --- ZeroDive's own windows ---------------------------------------------------------------------
 def handle(widget) -> int:
-    """The window that a Tk window lives in, found by its title. It must have been shown once."""
-    name = widget.title()
-    return next((w["id"] for w in look()["windows"] if w["pid"] == os.getpid() and w["title"] == name), 0)
+    """The window that a Tk window lives in. It must have been shown once."""
+    from . import linux_x11
+    return OWN + linux_x11.top(widget.winfo_id())
 
 
 def hide_from_capture(hwnd: int) -> None:
-    """GNOME cannot leave a window out. eyes.Screen paints over the bar instead."""
+    """Leave it out of our own pictures of the screen."""
+    _shell("Own", "tb", hwnd - OWN, hwnd in GHOSTS)
 
 
 def click_through(hwnd: int, on: bool) -> None:
+    """While on, the mouse and ZeroDive's own "what is under this point" both ignore the window."""
     (GHOSTS.add if on else GHOSTS.discard)(hwnd)
+    _shell("Own", "tb", hwnd - OWN, on)
 
 
 def never_active(hwnd: int, on: bool) -> None:
-    pass
+    """Not needed: a click never gives the keyboard to a window of this kind, see no_frame."""
 
 
 def no_frame(widget) -> None:
-    widget.overrideredirect(True)
+    """A Tk window of the kind that docks are. GNOME leaves it exactly where it is put, above the others, and gives it the keyboard only when
+    we ask. The usual way, overrideredirect, makes one that can never have the keyboard. Before it is shown for the first time."""
+    widget.attributes("-type", "dock")
 
 
 def take_keyboard(hwnd: int) -> None:
@@ -408,12 +438,23 @@ def take_keyboard(hwnd: int) -> None:
     activate(hwnd)
 
 
+def keeps_keyboard(hwnd: int) -> None:
+    """Tk may believe that its window has the keyboard only because the pointer is on it. It then gives the keyboard away as soon as the pointer
+    leaves, also when GNOME has given it to us meanwhile. Its own focus_force brings that about, so it is not used here, and this ends the belief."""
+    from . import linux_x11
+    linux_x11.tell_focus(hwnd - OWN)
+
+
 def on_taskbar(hwnd: int) -> None:
-    pass
+    """A window of this kind has no place in the dock: ZeroDive is only its bar."""
 
 
 def stack(hwnds: list[int]) -> None:
-    pass
+    """The last one on top."""
+    from . import linux_x11
+    for hwnd in hwnds:
+        if not _do(hwnd, "raise"):
+            linux_x11.lift(hwnd - OWN)
 
 
 _only = None                         # held while ZeroDive is open
@@ -446,9 +487,20 @@ def announce(hwnd: int, text: str) -> None:
 
 
 def hotkey(pressed, shifted, taken) -> None:
-    """Not yet: GNOME gives shortcuts to its settings or an extension only, so both count as taken."""
-    taken(False)
-    taken(True)
+    """Calls pressed() at every Ctrl+Alt+G and shifted() with Shift as well, and does not return.
+    taken(True) or taken(False): another program has the one with Shift, or the one without."""
+    from gi.repository import GLib
+    context = GLib.MainContext.new()
+    context.push_thread_default()            # the signal comes on this thread
+    bus().signal_subscribe(SHELL, SHELL, "Shortcut", None, None, 0, lambda *a: (shifted if a[5].unpack()[0] else pressed)())
+    had = _shell("Shortcuts", "b", True)
+    if had is None:
+        return                       # no extension: the window tells about that
+    for n, good in enumerate(had):
+        if not good:
+            taken(n == 1)
+    if any(had):
+        GLib.MainLoop.new(context, False).run()
 
 
 # --- opening things -----------------------------------------------------------------------------
@@ -476,9 +528,25 @@ def open_path(path: str) -> None:
     _start(["xdg-open", path])
 
 
+def _launch(entry: str, *urls: str) -> None:
+    """Start the program of a menu entry. Some are started through the bus. "gio launch" is gone before these have got its message, and then
+    no window comes, so they get it from us."""
+    try:
+        from gi.repository import Gio, GioUnix, GLib
+        if GioUnix.DesktopAppInfo.new_from_filename(entry).get_boolean("DBusActivatable"):
+            name = Path(entry).stem
+            what = GLib.Variant("(asa{sv})", (urls, {})) if urls else GLib.Variant("(a{sv})", ({},))
+            bus().call(name, "/" + name.replace(".", "/").replace("-", "_"), "org.freedesktop.Application", "Open" if urls else "Activate", what,
+                       None, Gio.DBusCallFlags.NONE, -1, None, None)
+            return bus().flush_sync(None)
+    except Exception:  # noqa: BLE001 - not such an entry, or no bus
+        pass
+    _start(["gio", "launch", entry, *urls])
+
+
 def open_app(app_id: str) -> None:
     """By the path of its menu entry."""
-    _start(["gio", "launch", app_id])
+    _launch(app_id)
 
 
 def _default_browser():
@@ -493,7 +561,7 @@ def browser() -> str:
 
 
 def open_url(program: list[str], url: str) -> None:
-    _start(["gio", "launch", program[0], url])
+    _launch(program[0], url)
 
 
 def program_name(path: str) -> str:

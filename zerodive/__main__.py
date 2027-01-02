@@ -16,7 +16,7 @@ from .eyes import ACTIONABLE, Eyes
 from .hands import Hands
 from .overlay import Overlay
 from .models import CONFIG, PROVIDERS, Model, ModelError, load_env
-from .system import MAC, PC, SYSTEM, desktop
+from .system import LINUX, MAC, PC, SYSTEM, desktop
 
 
 def doctor(spec: str) -> int:
@@ -29,11 +29,18 @@ def doctor(spec: str) -> int:
     if MAC:
         line(not missing, "allowed in System Settings" if not missing else f"not allowed yet in System Settings > Privacy & Security: {', '.join(missing)}")
         ok &= not missing
+    if LINUX:
+        line(not missing, "GNOME has the ZeroDive extension" if not missing else "GNOME has not loaded the ZeroDive extension: run linux/install.sh, then log out and in once")
+        if missing:
+            return 1
     eyes = Eyes()
     try:
         scene = eyes.scene(3)
-        line(scene.readable, f"reading controls: {sum(c.role in ACTIONABLE for c in scene.controls)} usable in the window in front")
-        ok &= scene.readable
+        if LINUX and not scene.window:
+            line(None, "reading controls: no window is open to try it on")
+        else:
+            line(scene.readable, f"reading controls: {sum(c.role in ACTIONABLE for c in scene.controls)} usable in the window in front")
+            ok &= scene.readable
         frame = eyes.screen.frame()
         line(frame.any(), f"seeing the screen: {frame.shape[1]}x{frame.shape[0]}")
         ok &= bool(frame.any())

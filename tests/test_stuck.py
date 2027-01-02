@@ -14,6 +14,7 @@ from zerodive.models import ModelError
 from zerodive.result import Locked, Result
 from zerodive.script import parse
 from zerodive.voice import quit_wish
+from zerodive.system import SYSTEM
 
 
 def did(a, *results):
@@ -160,7 +161,7 @@ def test_a_click_that_windows_blocks_is_not_tried_again(shielded):
     a = shielded('click #3 "Button 3"\n', 'click #3 "Button 3"\n')
     out = a.run("end that frozen program")
     assert a.lines == ['click #3 "Button 3"'] and out.status == "failed"
-    assert out.answer == 'Task Manager runs as administrator, and Windows blocks my clicks and keys there. Please click "Button 3" yourself.'
+    assert out.answer == f'Task Manager runs as administrator, and {SYSTEM} blocks my clicks and keys there. Please click "Button 3" yourself.'
 
 
 def test_the_model_is_told_before_it_tries(shielded):

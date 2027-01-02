@@ -7,6 +7,7 @@ An event is a small tuple until post() sends it.
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import threading
 import time
@@ -177,19 +178,20 @@ def _send(on: Session, event: tuple) -> bool:
 
 
 def post(*events: tuple) -> bool:
-    ours = _watching and any(e[:2] == ("key", ESC) for e in events)
+    global _own_at
     try:
         on = session()
         if on.area != linux.virtual_screen():
             on = session(fresh=True)
-        if ours:                 # this Esc is for the program in front, not for us
-            _lend_esc()
+        if _watching and any(e[:2] == ("key", ESC) for e in events):
+            _lend_esc()          # this Esc is for the program in front, not for us
         return all([_send(on, event) for event in events])
     except Exception:  # noqa: BLE001 - the session was ended, for example from the top bar. The next input opens a new one
         with contextlib.suppress(Exception):
             session(fresh=True)
         return False
     finally:
+        _own_at = time.monotonic() * 1000
         linux._forget()
 
 
@@ -215,18 +217,21 @@ _watching = False
 _escs = 0
 _lent: threading.Timer | None = None
 _esc_lock = threading.Lock()
+_own_at = 0.0                    # when our own last input went out, in milliseconds
+_before: tuple = ()              # the last input, the pointer and the modifier keys at the last look
 
 
-def watch_esc(on: bool) -> None:
+def watch(on: bool) -> None:
     """While a task runs, Esc comes to us and not to the program in front."""
     global _watching, _escs, _lent
     with _esc_lock:
         if _lent:
             _lent.cancel()
             _lent = None
-        _watching = bool(linux._shell("Esc", "b", on))
+        _watching = bool(linux._shell("Watch", "bi", on, os.getpid())) and on
     linux._forget()
     _escs = linux.look()["escs"]
+    typed_down()
 
 
 def _lend_esc() -> None:
@@ -237,11 +242,11 @@ def _lend_esc() -> None:
     def back() -> None:
         with _esc_lock:
             if _lent is mine and _watching:
-                linux._shell("Esc", "b", True)
+                linux._shell("Watch", "bi", True, os.getpid())
     with _esc_lock:
         if _lent:
             _lent.cancel()
-        linux._shell("Esc", "b", False)
+        linux._shell("Watch", "bi", False, os.getpid())
         mine = _lent = threading.Timer(0.15, back)
         mine.daemon = True
         mine.start()
@@ -264,4 +269,9 @@ def buttons_down() -> bool:
 
 
 def typed_down() -> bool:
-    return False                 # Wayland does not tell which keys are down
+    """The user has pressed a key since the last look. Wayland tells nobody which keys are down, but GNOME tells when the last input came.
+    It was a key if it was not ours, and neither the pointer nor a button nor a modifier key has changed. Turning the wheel counts too."""
+    global _before
+    now = linux.look(0.002)
+    before, _before = _before, (now["last"], now["pointer"], now["held"])
+    return bool(before) and now["last"] > max(before[0] + 15, _own_at + 80) and before[1:] == _before[1:] and not now["held"] & linux._BUTTONS

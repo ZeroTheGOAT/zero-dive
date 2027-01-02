@@ -8,8 +8,10 @@ from test_goal import control, make  # noqa: F401
 from zerodive import agent as module, benchmark, visual_memory as memory
 from zerodive.eyes import Scene
 from zerodive.result import Result
+from zerodive.system import MAC
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_flash_needs_exact_count_then_dark_faces():
     pytest.importorskip("cv2")
     rgb = np.full((180, 300, 3), [43, 135, 209], dtype=np.uint8)

@@ -30,7 +30,7 @@ from . import natural
 from .models import CHOICE, EARS, ROOT, TITLES, Model, ModelError, calibrate
 from .overlay import Overlay
 from .panel import Panel
-from .system import MAC, PC, SYSTEM, desktop
+from .system import LINUX, MAC, PC, SYSTEM, desktop
 from .timer import spell
 from .pointing import Pointing
 from .voice import chat_wish, means_halt, means_stop, permission, plain, quit_wish, voice_wish
@@ -147,18 +147,18 @@ class App:
         threading.Thread(target=self._hotkey, daemon=True).start()
         self._poll()
         self._watch_front()
-        if MAC:
+        if MAC or LINUX:
             self._permissions(True)
 
     # --- window ---------------------------------------------------------------------------
     def _build(self) -> None:
-        r = self.root = tk.Tk()
+        r = self.root = tk.Tk(className="ZeroDive")
         r.title("ZeroDive")
         if not MAC:
             with contextlib.suppress(tk.TclError):
                 r.iconbitmap(default=str(ROOT / "zerodive" / "zerodive.ico"))
         r.withdraw()
-        if MAC:
+        if MAC or LINUX:
             desktop.no_frame(r)
         else:
             r.overrideredirect(True)
@@ -195,7 +195,7 @@ class App:
         self.entry.bind("<Tab>", lambda _e: self.entry.tk_focusNext().focus() or "break")
         self.entry.bind("<Up>", lambda _e: self._read_chat(-1))
         self.entry.bind("<Down>", lambda _e: self._read_chat(1))
-        for key in ("<Command-comma>",) if MAC else ("<Shift-F10>", "<App>"):
+        for key in ("<Command-comma>",) if MAC else ("<Shift-F10>", "<Menu>" if LINUX else "<App>"):
             self.entry.bind(key, lambda _e: self.screen_reader and (self.panel.open(keys=True) or "break"))
 
         self.card = tk.Toplevel(r, bg=BG)          # the last answer, or the whole chat
@@ -210,7 +210,7 @@ class App:
         for part in (self.card, self.closer):
             part.withdraw()
             part.protocol("WM_DELETE_WINDOW", self.quit)
-            if MAC and part is self.card:          # the settings in it need the keyboard
+            if LINUX or MAC and part is self.card:          # the settings in it need the keyboard
                 desktop.no_frame(part)
             else:
                 part.overrideredirect(True)
@@ -242,16 +242,16 @@ class App:
 
         r.protocol("WM_DELETE_WINDOW", self.quit)
         # Shown once out of sight, so that it knows its width before the first text has to be measured.
-        # A Mac paints nothing in a window that is on no screen, so there it is see-through instead.
-        aside = "+0+40" if MAC else "+-9000+-9000"
-        if MAC:
+        # A Mac paints nothing in a window that is on no screen, so there it is see-through instead. On Linux too.
+        aside = "+0+40" if MAC or LINUX else "+-9000+-9000"
+        if MAC or LINUX:
             for part in (r, self.card, self.closer):
                 part.attributes("-alpha", 0.0)
         self.card.geometry(f"{self.card_wide - 2 * px(7)}x{px(100)}{aside}")
         self.card.deiconify()
         self.card.update()
         self.card.withdraw()
-        if MAC:                                    # it numbers a window only when it is shown
+        if MAC or LINUX:                           # they number a window only when it is shown
             for part in (r, self.closer):
                 part.geometry("60x30" + aside)
                 part.deiconify()
@@ -264,8 +264,9 @@ class App:
             desktop.click_through(part, False)
         desktop.on_taskbar(self.hwnd)
         place = self.settings.get("place")
-        self._go_home(tuple(place) if isinstance(place, list) and len(place) == 2 else None)
-        if MAC:
+        self.wanted = tuple(place) if isinstance(place, list) and len(place) == 2 else None
+        self._go_home(self.wanted)
+        if MAC or LINUX:
             for part in (r, self.card, self.closer):
                 part.attributes("-alpha", 1.0)
         self.back.visible(True)
@@ -275,8 +276,20 @@ class App:
         self._show_status()
         self._animate()
 
+    def _dress(self) -> None:
+        """GNOME's extension came after us."""
+        self._go_home(self.wanted)
+        desktop.hide_from_capture(self.back.hwnd)
+        if self.ready.is_set():
+            desktop.click_through(self.overlay.hwnd, True)
+        self._reachable()
+        self._stack()
+        threading.Thread(target=self._hotkey, daemon=True).start()
+
     def _stack(self) -> None:
         """The painted shapes below, the parts you use on top of them."""
+        if LINUX:
+            self.root.update_idletasks()           # Tk forgets a move that is still to come when GNOME tells it about the raising
         desktop.stack([self.back.hwnd, *self.parts])
 
     def _hover(self) -> None:
@@ -329,19 +342,26 @@ class App:
         self.home, self.away = (self.x, self.y), False
         self._fit()
 
+    def _pointer(self, event) -> tuple[int, int]:
+        """On Linux the place in the event is reckoned from our window, which moves while it is dragged."""
+        return desktop.cursor() if LINUX else (event.x_root, event.y_root)
+
     def _grab(self, event) -> str:
-        self.held, self.dragged = (event.x_root, event.y_root, self.x, self.y), False
+        self.held, self.dragged = (*self._pointer(event), self.x, self.y), False
         return "break"
 
     def _drag(self, event) -> str:
-        dx, dy = event.x_root - self.held[0], event.y_root - self.held[1]
+        x, y = self._pointer(event)
+        dx, dy = x - self.held[0], y - self.held[1]
         if self.dragged or abs(dx) + abs(dy) > 6:
             self.dragged = True
             self.x, self.y = self.held[2] + dx, self.held[3] + dy
             self._place()
         return "break"
 
-    def _dropped(self, _event) -> str:
+    def _dropped(self, event) -> str:
+        if self.dragged and LINUX:
+            self._drag(event)                      # the last movement is not always told, because the bar moves with it
         if self.dragged:
             self._go_home((self.x, self.y))
             self._save(place=list(self.home))
@@ -552,17 +572,22 @@ class App:
         return "break"
 
     def _permissions(self, first: bool = False, before: tuple = ()) -> None:
-        """A Mac lets ZeroDive see and click only once the user has allowed it. Say what is missing until nothing is."""
+        """A Mac lets ZeroDive see and click only once the user has allowed it, GNOME once it has our extension. Say what is missing until nothing is."""
         if self.closing:
             return
         missing = tuple(desktop.missing_permissions(ask=first))
         if missing != before:
-            if missing:
+            if missing and LINUX:
+                self._add("bad", "GNOME has not loaded my extension yet, so I cannot see or click anything. Please log out and in again once. "
+                                 "If you have not run linux/install.sh yet, do that first.")
+            elif missing:
                 name = "ZeroDive" if os.environ.get("ZERODIVE_APP") else "the app you started me from"
                 self._add("bad", f"I need your permission first. In System Settings, Privacy & Security, open {missing[0]} and switch on {name}."
                           + (" If your Mac offers Quit & Reopen, choose it." if missing[0] == "Screen Recording" else ""))
                 desktop.open_permission(missing[0])
             elif before:
+                if LINUX:                          # what needed the extension before it was there
+                    self._dress()
                 self._add("zerodive", "Thank you, I am ready.")
         if missing:
             self.show_until = time.perf_counter() + 5
@@ -855,10 +880,17 @@ class App:
             self._show_status()
 
     def _type_here(self, _event=None) -> None:
-        self.root.focus_force()
-        if MAC or self.typing:
-            desktop.take_keyboard(self.hwnd)
+        self.keyboard_to(self.root, self.hwnd, self.typing)
         self.entry.focus_set()
+
+    def keyboard_to(self, part, hwnd: int, surely=False) -> None:
+        """One of our windows gets the keyboard, because the user wants to type there."""
+        if not LINUX:
+            part.focus_force()
+        if MAC or LINUX or surely:
+            desktop.take_keyboard(hwnd)
+        if LINUX:
+            desktop.keeps_keyboard(hwnd)
 
     def _show_status(self) -> None:
         """The line in the empty typing bar, and the icons."""

@@ -19,7 +19,7 @@ import numpy as np
 from .models import ROOT
 
 RATE = 24000
-BUILT_IN = "system"                      # the voice of Windows or macOS
+BUILT_IN = "system"                      # the voice of the system
 VOICES = {"af_heart": ("Heart", "American woman"), "af_bella": ("Bella", "American woman, livelier"), "af_nicole": ("Nicole", "American woman, soft"),
           "bf_emma": ("Emma", "British woman"), "am_michael": ("Michael", "American man"), "am_fenrir": ("Fenrir", "American man, deeper"),
           "am_puck": ("Puck", "American man, livelier"), "bm_george": ("George", "British man")}

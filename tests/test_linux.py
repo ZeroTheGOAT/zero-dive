@@ -14,12 +14,12 @@ SHELL = 900
 
 
 def win(id_, title, rect=(0, 30, 400, 300), **more):
-    return dict(id=id_, title=title, cls="app", app="App", pid=id_ * 10, rect=list(rect), paper=list(rect), small=False, big=False, here=True, menu=False, plain=True, desk=False) | more
+    return dict(id=id_, shell=id_, xid=0, title=title, cls="app", app="App", pid=id_ * 10, rect=list(rect), paper=list(rect), small=False, big=False, here=True, menu=False, plain=True, desk=False) | more
 
 
 @pytest.fixture
 def shell(monkeypatch):
-    state = dict(windows=[], screens=[dict(rect=[0, 0, 1280, 800], room=[70, 30, 1280, 800], main=True)], pointer=[0, 0], held=0, front=0, shell=False, idle=0, copies=0, escs=0)
+    state = dict(windows=[], screens=[dict(rect=[0, 0, 1280, 800], room=[70, 30, 1280, 800], main=True)], pointer=[0, 0], held=0, front=0, shell=False, last=0, copies=0, escs=0)
     asked = []
     monkeypatch.setattr(linux, "look", lambda fresh=0.0: state)
     monkeypatch.setattr(linux, "taskbar", lambda: -SHELL)
@@ -76,6 +76,43 @@ def test_text_that_nobody_takes_is_refused(shell, monkeypatch):
     assert keys.post(*keys.text("abc")) and keys.post(*keys.text("é"))
     monkeypatch.setattr(linux, "_shell", lambda *a: False)
     assert not keys.post(*keys.text("é"))
+
+
+def test_a_busy_shell_is_not_a_missing_one(monkeypatch):
+    answers = ['{"windows": [], "front": 7}', RuntimeError("Timeout was reached"), RuntimeError("no such name")]
+
+    def call(*_a, **_k):
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return (answer,)
+    monkeypatch.setattr(linux, "call", call)
+    monkeypatch.setattr(linux, "_gone_until", 0.0)
+    monkeypatch.setattr(linux, "_busy", False)
+    monkeypatch.setattr(linux, "_known", linux._NOTHING)
+    linux._forget()
+    assert [linux.look()["front"] for _ in range(3)] == [7, 7, 0]
+    assert linux.look()["front"] == 0 and not answers        # a missing one is not asked again at once
+    linux._forget()
+
+
+def test_the_users_typing_is_told_from_the_rest(shell, monkeypatch):
+    monkeypatch.setattr(keys, "_own_at", 1000.0)
+    monkeypatch.setattr(keys, "_before", ())
+    shell["last"] = 1000
+    assert not keys.typed_down()
+    shell["last"] = 1040                                     # our own key, which GNOME counts a little later
+    assert not keys.typed_down()
+    shell["last"] = 2000
+    assert keys.typed_down() and not keys.typed_down()
+    shell["last"], shell["pointer"] = 3000, [5, 5]           # the mouse was moved
+    assert not keys.typed_down()
+    shell["last"], shell["held"] = 4000, 1                   # Shift went down
+    assert not keys.typed_down()
+    shell["last"] = 5000                                     # a letter while it is down
+    assert keys.typed_down()
+    shell["last"], shell["held"] = 6000, 1 << 8              # a mouse button
+    assert not keys.typed_down() and keys.buttons_down() and keys.left_down()
 
 
 def test_keys_are_where_the_kernel_has_them():

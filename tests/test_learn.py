@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+pytest.importorskip("cv2", reason="needs OpenCV", exc_type=ImportError)          # a Mac has none, and the games below are drawn with it
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bench"))
 from pretend_games import Catch, Jump, Pop
 from zerodive.blocks import Bad, check, find, palette, shrink

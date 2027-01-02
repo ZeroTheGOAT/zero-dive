@@ -29,7 +29,7 @@ from .result import Miss, Result
 from .runner import ITSELF, RISKY, Denied, Runner, View, _countless, _entry, _timeless
 from .second import Second
 from .script import Action, BadLine, Target, parse, place_named, remark, whole
-from .system import MAC, desktop
+from .system import LINUX, MAC, SYSTEM as THIS, desktop
 from .pointing import is_small, points, under
 from .quick import GUIDE as QUICK_GUIDE
 from .voice import means_stop, plain, unfinished
@@ -184,6 +184,15 @@ if MAC:
             ("Then press ctrl+c copies", "Then press cmd+c copies"), ("press ctrl+c in the next line", "press cmd+c in the next line"),
             ("a button on the taskbar, which comes up", "an app in the Dock, which comes up"), ("the mouse onto the taskbar;", "the mouse onto the Dock;"),
             ("- Your own small chat window", """- This is a Mac: shortcuts use cmd, not ctrl (cmd+c, cmd+t, cmd+w, cmd+space). "Taskbar" means the Dock. The menuitems at the end of the list are the menu bar at the top of the screen: click one, then look or click a name inside it. Closing a window leaves its app running; only when the user wants to quit the app, press cmd+q. The Finder shows files, System Settings the settings.
+- Your own small chat window""")):
+        assert _old in _INSTRUCTIONS, _old
+        _INSTRUCTIONS = _INSTRUCTIONS.replace(_old, _new)
+
+if LINUX:
+    for _old, _new in (
+            ("a Windows PC", "a Linux PC"),
+            ("a button on the taskbar, which comes up", "an app in the dock, which comes up"), ("the mouse onto the taskbar;", "the mouse onto the dock;"),
+            ("- Your own small chat window", """- This is Linux with the GNOME desktop: "taskbar" means the dock, press win opens the overview of all windows and apps, Files shows the files, and the settings are an app called Settings. In a terminal, copy and paste are ctrl+shift+c and ctrl+shift+v.
 - Your own small chat window""")):
         assert _old in _INSTRUCTIONS, _old
         _INSTRUCTIONS = _INSTRUCTIONS.replace(_old, _new)
@@ -620,7 +629,7 @@ _PAYS = re.compile(r"\b(?:card (?:no|num|number)\b|(?:credit|debit) card|cvc|cvv
 _FULL = re.compile(r"context|too long|too large|too many (?:input )?tokens|maximum.{0,30}(?:tokens|length)|answered 413", re.I)
 # The runner's notes are written for the model. These are the ones that mean something to the user, in their words.
 _TROUBLES = [(re.compile(pattern), words) for pattern, words in (
-    (r'"([^"\n]{1,80})" runs as administrator', r'"\1" runs as administrator, so Windows blocks my clicks and keys there'),
+    (r'"([^"\n]{1,80})" runs as administrator', r'"\1" runs as administrator, so ' + THIS + r' blocks my clicks and keys there'),
     (r'no installed app is called "([^"\n]+)"', r'No app called "\1" is installed'),
     (r'^(?:focus|close|minimize|maximize) "([^"\n]+)" .*no such window', r'"\1" is not open'),
     (r'nothing named (?:\w+ )?"([^"\n]+)" on screen', "I can't find \"\\1\" on the screen"),
@@ -2430,7 +2439,7 @@ class Agent:
         """Nothing of ours reaches this window, so tell the user what is left for them."""
         left = (f'Please click "{name[:60]}" yourself' if name and verb in ("click", "doubleclick", "rightclick") else
                 f"Please {verb} it yourself" if verb in ("close", "minimize", "maximize") else "Please do that part yourself")
-        return f"{title[:60]} runs as administrator, and Windows blocks my clicks and keys there. {left}."
+        return f"{title[:60]} runs as administrator, and {THIS} blocks my clicks and keys there. {left}."
 
     # --- the loop -------------------------------------------------------------------------
     def _loop(self, marked: list = ()) -> None:

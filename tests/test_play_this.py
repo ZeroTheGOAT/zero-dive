@@ -12,6 +12,7 @@ from zerodive.eyes import Scene
 from zerodive.reflex import Reflex
 from zerodive.result import Miss, Result
 from zerodive.script import parse
+from zerodive.system import MAC
 
 WINDOW = SimpleNamespace(hwnd=1, title="Human Benchmark - Aim Trainer - Brave", exe="brave.exe", pid=7, rect=(0, 0, 900, 700), cls="x")
 
@@ -109,16 +110,19 @@ def aim(page, monkeypatch):
 
 
 @pytest.mark.parametrize("left, deaf, clicks", [(None, (), 31), (30, (), 30), (12, (), 12), (None, (1, 2, 9), 34)])
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_aim_goes_on_from_where_the_test_is(monkeypatch, left, deaf, clicks):
     page = AimPage(left, deaf)
     assert "400ms" in aim(page, monkeypatch) and page.clicks == clicks
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_aim_sees_a_target_with_a_faint_ring(monkeypatch):
     page = AimPage(ring=(205, 225, 240))
     assert "400ms" in aim(page, monkeypatch) and page.clicks == 31
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_aim_stops_when_clicks_never_count(monkeypatch):
     page = AimPage(deaf=range(1, 100))
     with pytest.raises(Miss, match="target 1 registered"):

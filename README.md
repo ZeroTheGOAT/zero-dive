@@ -1,10 +1,11 @@
 <h1 align="center"><img src="launcher/logo.png" width="460" alt="ZeroDive"></h1>
 
-<p align="center"><b>Talk to your Windows PC or Mac. It does the task, or shows you where to click.</b></p>
+<p align="center"><b>Talk to your Windows PC, Mac or Ubuntu PC. It does the task, or shows you where to click.</b></p>
 
 <p align="center">
   <img src="https://img.shields.io/badge/Windows-0078D4" alt="Windows">
   <img src="https://img.shields.io/badge/macOS-new-000000?logo=apple&logoColor=white" alt="macOS, new">
+  <img src="https://img.shields.io/badge/Ubuntu-new-E95420?logo=ubuntu&logoColor=white" alt="Ubuntu, new">
   <img src="https://img.shields.io/badge/Python-3.13-3776AB?logo=python&logoColor=white" alt="Python 3.13">
   <img src="https://img.shields.io/badge/unit_tests-1697%2F1697-2ea44f" alt="1697 of 1697 unit tests pass">
 </p>
@@ -15,7 +16,7 @@
 
 <p align="center"><img src="docs/screenshots/guide.png" width="860" alt="Asked how to download the code of a GitHub project, ZeroDive circles the green Code button and says to choose Download ZIP."></p>
 
-ZeroDive is an open-source alternative to [OpenAI Skydive](https://openai.com/blog/meet-skydive) for Windows and macOS. A small bar listens, clicks and types with your real mouse and keyboard, checks every step, and draws on the screen to point things out. It runs on the AI model you choose, including cheap, fast ones.
+ZeroDive is an open-source alternative to [OpenAI Skydive](https://openai.com/blog/meet-skydive) for Windows, macOS and Ubuntu. A small bar listens, clicks and types with your real mouse and keyboard, checks every step, and draws on the screen to point things out. It runs on the AI model you choose, including cheap, fast ones.
 
 You talk, it acts in the apps you already have open, and you can interrupt or correct it at any moment. It checks the result before it says "done".
 
@@ -54,6 +55,14 @@ You'll need macOS 14 or later on Apple silicon, or macOS 13 or later on Intel. P
 curl -fsSL https://raw.githubusercontent.com/ZeroTheGOAT/zero-dive/main/mac/install.sh | bash
 ```
 
+### On Ubuntu
+
+You'll need Ubuntu 24.04 or later with its GNOME desktop. Paste this into a terminal, log out and in once, then follow [the short Ubuntu guide](docs/linux.md).
+
+```bash
+wget -qO- https://raw.githubusercontent.com/ZeroTheGOAT/zero-dive/main/linux/install.sh | bash
+```
+
 ### On Windows
 
 You need Windows, [Python 3.13](https://www.python.org/downloads/) and an API key from one provider, or a local model.
@@ -88,7 +97,7 @@ copy .env.example .env
 | "Don't reset, continue" | Skips that step and goes on |
 | "Stop", or press Esc | Stops |
 
-Toggle the microphone with `Ctrl+Alt+G` on Windows or `Control+Option+G` on Mac. See the [full guide](docs/guide.md) and [Mac shortcuts](docs/mac.md#4-talk).
+Toggle the microphone with `Ctrl+Alt+G` on Windows and Ubuntu or `Control+Option+G` on Mac. See the [full guide](docs/guide.md) and [Mac shortcuts](docs/mac.md#4-talk).
 
 ## Test results
 
@@ -120,7 +129,7 @@ When ZeroDive needs a screenshot, it prepares a smaller copy for chat history in
 
 Set `ZERODIVE_IDLE_FPS=1` in `.env` to sample the foreground window locally while ZeroDive is open, including between requests. It targets 3 FPS, or 9 while a task watches or waits for the model, keeps the latest thumbnail in memory and checks for changes. It sends no idle frames to the model. Visual questions use a fresh screenshot. Closing ZeroDive stops sampling. This option requires a vision model and respects `ZERODIVE_VISION=never`.
 
-1. ZeroDive reads the names and positions of buttons and fields through Windows UI Automation or macOS Accessibility. It sends these details to the model as text. It can also send a screenshot when the app reports nothing, steps keep failing, the model asks to look, or you repeat a request or report a mistake. The next request starts with text again. Set `ZERODIVE_VISION=always` in `.env` to send a screenshot at every step.
+1. ZeroDive reads the names and positions of buttons and fields through Windows UI Automation, macOS Accessibility or AT-SPI on Linux. It sends these details to the model as text. It can also send a screenshot when the app reports nothing, steps keep failing, the model asks to look, or you repeat a request or report a mistake. The next request starts with text again. Set `ZERODIVE_VISION=always` in `.env` to send a screenshot at every step.
 2. The model sees your current request separately from earlier tasks, screen text and recent action results. It can stream several commands in one reply.
 3. ZeroDive checks each complete line before acting. Local checks catch common English instructions such as "just hover" and "don't press Enter". They can miss other phrasings.
 4. A failed step or a correction interrupts the plan. ZeroDive checks the screen again and tells the model which actions ran and what changed.
@@ -137,7 +146,7 @@ Set `ZERODIVE_IDLE_FPS=1` in `.env` to sample the foreground window locally whil
 
 ## Limits
 
-- ZeroDive supports Windows and macOS. The Windows tests used a single display. Multi-monitor setups are unverified.
+- ZeroDive supports Windows, macOS and, newest and least tested, Ubuntu with GNOME. The Windows tests used a single display. Multi-monitor setups are unverified.
 - It reacts quickly only to what it has a built-in skill for, such as catching coloured shapes. For everything else that moves, each look and decision takes 1 to 2 seconds. Aim trainers (Aim Lab, KovaaK's) have a local player for shooting and tracking coloured targets, on Windows only. It played eight trainings in Aim Lab itself, failed Lightningtrack (no hits) and is untested in KovaaK's; it shoots every target it sees, so trainings about sounds, memory or sparing some targets are not covered. It refuses every other first-person game. Rhythm games with closing rings (osu!) or falling notes (osu!mania, piano tiles) use a local player. Direct play requests on recognized web osu! standard tabs can start it before the first model reply. Ring detection was tested in [a practice game](bench/rhythm_game.py) and on recorded gameplay. Slow capture and short lead-ins can still cause misses. osu!catch and osu!taiko are unsupported. Play offline and signed out, because osu! bans bots.
 - Voice is English only, and has not been tested with real people, accents or a noisy room.
 - On Windows, it can open, close and minimize programs that run as administrator, but not click or type inside them. On macOS, it needs [Accessibility and Screen Recording permissions](docs/mac.md#2-allow-it-to-help-you).

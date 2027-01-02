@@ -1312,7 +1312,7 @@ class Ear:
 
 
 class Mouth:
-    """A natural voice, or the built-in one of Windows or macOS until that is ready and whenever it fails.
+    """A natural voice, or the built-in one of the system until that is ready and whenever it fails.
     Tells the ear what it says, so ZeroDive does not obey itself."""
 
     MORE = "The rest is in the window."
@@ -1375,6 +1375,19 @@ class Mouth:
                     talk.wait()
         return speak
 
+    def _linux(self):
+        """Through speech-dispatcher, which the screen reader of GNOME uses too."""
+        import subprocess
+
+        def speak(text: str) -> None:
+            talk = subprocess.Popen(["spd-say", "--wait", "--rate", "20", "--", text], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            while talk.poll() is None:
+                if self._hush.wait(0.05) or not self.enabled:
+                    subprocess.run(["spd-say", "--cancel"], stderr=subprocess.DEVNULL, timeout=2)
+                    talk.terminate()
+                    talk.wait()
+        return speak
+
     @staticmethod
     def _play(sound: np.ndarray, stopped) -> None:
         if sys.platform == "darwin":     # afplay uses the speakers or headphones of this moment; sounddevice those of the start
@@ -1409,7 +1422,7 @@ class Mouth:
                 out.write(np.ascontiguousarray(sound[at:at + step, None], "float32"))
 
     def _run(self) -> None:
-        built_in = self._mac() if sys.platform == "darwin" else self._windows()
+        built_in = self._mac() if sys.platform == "darwin" else self._linux() if sys.platform.startswith("linux") else self._windows()
         stopped = lambda: self._hush.is_set() or not self.enabled
         while True:
             text = self._lines.get()
