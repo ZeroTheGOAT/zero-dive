@@ -27,7 +27,7 @@ from .reflex import Reflex
 from .result import Locked, Miss, Result, Unseen
 from .script import THING, Action, Target, number_in
 from .selecting import Selecting, shown
-from .system import MAC, SYSTEM, desktop, keys
+from .system import LINUX, MAC, SYSTEM, desktop, keys
 from .undo import BROWSERS, Field, Steps
 from .verification import masked, matches_state, positive_phrase, same_entry, unmarked
 from .watch import Surprise, Watch
@@ -148,7 +148,8 @@ PROGRESS = re.compile(r"\b(?:processing|sending|submitting|saving|loading|please
 REFUSES = re.compile(r"\bnot (?:be )?(?:saved|sent|recorded|added|created|found|allowed|permitted|possible|available|valid|completed)\b|\bcould(?: not|n['\u2019]t)\b|\bcan(?:not|['\u2019]t) be\b|"
                      r"\bunable to\b|\binvalid\b|\berror\b|\bfailed to\b|\b(?:is|are) required\b|\balready (?:been|exists?)\b|\bplease (?:enter|choose|select|try again)\b", re.I)
 CONSOLES = {"windowsterminal.exe", "cmd.exe", "powershell.exe", "pwsh.exe", "conhost.exe", "openconsole.exe",
-            "terminal", "iterm", "iterm2", "warp", "ghostty", "kitty", "alacritty", "wezterm", "hyper"}
+            "terminal", "iterm", "iterm2", "warp", "ghostty", "kitty", "alacritty", "wezterm", "hyper",
+            "ptyxis", "console", "konsole", "gnome terminal", "xfce terminal", "xterm", "uxterm", "tilix", "terminator", "foot", "guake", "black box"}
 
 
 LOADS = re.compile(r"(?:(?:page |still )?loading|please wait|just a moment|正在加载|加载中|正在載入|載入中|読み込み中|로딩 ?중|불러오는 중|cargando|chargement(?: en cours)?|wird geladen|lädt|carregando|"
@@ -2737,7 +2738,7 @@ class Runner(Selecting, Reflex):
         whole = re.compile(rf"(?<!\w){re.escape(want)}(?!\w)")
         for match in (lambda x: norm(x.title) == want, lambda x: norm(x.title).endswith("- " + want),
                       lambda x: x.exe.lower().removesuffix(".exe").replace(" ", "") == want.replace(" ", ""), lambda x: whole.search(norm(x.title)),
-                      lambda x: MAC and whole.search(norm(x.exe))):
+                      lambda x: (MAC or LINUX) and whole.search(norm(x.exe))):
             for win in found:
                 if match(win):
                     return win
@@ -3104,7 +3105,7 @@ class Runner(Selecting, Reflex):
         self.browser = self.browser or [desktop.browser()]
         if not self.browser[0]:
             return Result("fail", "no web browser is installed")
-        if not window and not MAC and (window := self._browser_window()) and (done := self._open_here(window, url)):
+        if not window and not MAC and not LINUX and (window := self._browser_window()) and (done := self._open_here(window, url)):
             return done
         exe = desktop.program_name(self.browser[0])
         titles = {x.hwnd: x.title for x in desktop.windows()}
@@ -3177,7 +3178,7 @@ class Runner(Selecting, Reflex):
             old = self.window_of(what) if not re.search(r"\b(?:new|another|second|fresh)\b", self.task, re.I) else None
             if old and old.exe.lower() in BROWSERS and desktop.activate(old.hwnd, 1.5):        # with the tabs they have; starting it again would only add an empty window
                 return Result("ok", f'"{desktop.title(old.hwnd)[:60]}" is in front. It was already open')
-            if MAC:
+            if MAC or LINUX:
                 desktop.open_app(found[1])
             else:
                 if problem := self._pick_in_search(found[0]):
@@ -3189,7 +3190,7 @@ class Runner(Selecting, Reflex):
             self.hands.sleep(0.05)
             now = desktop.windows()
             fresh = [x for x in now if x.hwnd not in before]
-            named = [x for x in now if wanted and (wanted in norm(x.title) or MAC and norm(x.exe) == wanted)]
+            named = [x for x in now if wanted and (wanted in norm(x.title) or (MAC or LINUX) and norm(x.exe) == wanted)]
             pick = next(iter(fresh or named), None)
             other = desktop.foreground()
             if MAC and not pick and other < 0 and other != front and (not wanted or norm(desktop.exe_of(-other)) == wanted):

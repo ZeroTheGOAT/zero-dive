@@ -10,7 +10,7 @@ from zerodive.eyes import Control, Pane, Scene
 from zerodive.hands import Hands
 from zerodive.runner import Runner
 from zerodive.script import BadLine, Target, parse
-from zerodive.system import MAC
+from zerodive.system import LINUX, MAC
 
 WINDOW = (0, 0, 1000, 800)
 LIST = (0, 100, 300, 700)            # a list at the left; the middle of the window does not scroll
@@ -163,7 +163,7 @@ def test_a_short_way_takes_less_time(monkeypatch):
     assert 0.28 < took(200, 100, 0.3) < 0.32
 
 
-@pytest.mark.skipif(MAC, reason="Windows only")
+@pytest.mark.skipif(MAC or LINUX, reason="Windows only")
 def test_a_mouse_for_the_left_hand(monkeypatch):
     from zerodive import win_input
     flags = lambda name: [win_input.button(name, down, 0, 0).mi.flags for down in (True, False)]
@@ -172,7 +172,7 @@ def test_a_mouse_for_the_left_hand(monkeypatch):
     assert (flags("left"), flags("right"), flags("middle")) == (right, left, middle)
 
 
-@pytest.mark.skipif(MAC, reason="Windows only")
+@pytest.mark.skipif(MAC or LINUX, reason="Windows only")
 def test_our_own_text_is_not_the_user_typing():
     from zerodive import win_input
     assert 0xE7 not in win_input._TYPED and ord("A") in win_input._TYPED

@@ -18,7 +18,8 @@ from .system import MAC, desktop
 
 CHANGES = {"open", "focus", "close", "minimize", "maximize", "click", "doubleclick", "rightclick", "type", "press", "scroll", "drag", "turn", "hold", "set", "catch", "aim", "steer", "arrange", "slide", "pairs", "follow"}
 BROWSERS = {"chrome.exe", "msedge.exe", "brave.exe", "firefox.exe", "opera.exe", "vivaldi.exe", "arc.exe",
-            "google chrome", "safari", "brave browser", "firefox", "microsoft edge", "arc", "opera", "vivaldi"}
+            "google chrome", "safari", "brave browser", "firefox", "microsoft edge", "arc", "opera", "vivaldi",
+            "chromium", "chromium web browser", "firefox web browser", "brave", "librewolf", "web"}
 # These keys only move around, copy or show something.
 _HARMLESS = re.compile(r"^(?:(?:(?:ctrl|cmd|shift|alt)\+)*(?:up|down|left|right|home|end|pageup|pagedown|pgup|pgdn|tab|esc|escape)|(?:ctrl|cmd)\+[acf])$", re.I)
 _LINE = lambda s: s.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n")

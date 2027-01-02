@@ -29,6 +29,7 @@ def pc(monkeypatch):
     return r, state
 
 
+@pytest.mark.skipif(module.LINUX, reason="apps start by their menu entry there")
 def test_the_app_is_clicked_and_not_a_folder_or_a_web_search(pc):
     r, state = pc
     state.results = [control(1, "listitem", "Brave - See web results", (0, 0, 100, 20)), control(2, "listitem", "Brave, File folder, Press right", (0, 20, 100, 40)),
@@ -37,6 +38,7 @@ def test_the_app_is_clicked_and_not_a_folder_or_a_web_search(pc):
     assert state.did == ["search", "Brave", (50, 50)]
 
 
+@pytest.mark.skipif(module.LINUX, reason="apps start by their menu entry there")
 def test_an_app_that_is_not_found_is_said_and_the_search_closed(pc):
     r, state = pc
     state.results = [control(1, "listitem", "Braveheart, App", (0, 0, 100, 20))]
