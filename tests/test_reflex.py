@@ -251,6 +251,7 @@ def test_it_gives_up_on_a_thing_that_does_nothing(play, monkeypatch):
     assert r.do_catch(parse("catch red 5")).status == "fail" and len(r.world.clicks) == 1
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_it_steers_a_snake(play):
     wide, high, cell = 11, 8, 50
     s = SimpleNamespace(body=[(3, 3), (2, 3)], way=(1, 0), on=False, looks=0, eaten=0, dead=0, apple=(8, 6))

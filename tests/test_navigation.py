@@ -5,6 +5,7 @@ from test_reflex import blank, disc, play, GREEN, RED, PALE, DARK  # noqa: F401
 from zerodive.navigation import find_way, steer
 from zerodive.reflex import ARROWS
 from zerodive.script import parse
+from zerodive.system import MAC
 
 
 def keys(*args):
@@ -39,6 +40,7 @@ def test_avoid_food_that_would_leave_no_exit_and_use_open_space_instead():
     assert steer((1, 1), (2, 1), {(1, 1), (0, 1)}, (1, 0), 3, 4, {(2, 0), (2, 2)}) == (0, 1)
 
 
+@pytest.mark.skipif(MAC, reason="needs OpenCV")
 def test_steering_around_walls_with_delayed_motion(play):
     size, wide, high = 32, 10, 8
     walls = {(4, y) for y in range(6)}

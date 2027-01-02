@@ -8,7 +8,6 @@ from __future__ import annotations
 
 from collections import Counter, deque
 
-import cv2
 import numpy as np
 
 from .navigation import steer
@@ -19,6 +18,7 @@ ARROWS = {"up": (0, -1), "down": (0, 1), "left": (-1, 0), "right": (1, 0)}
 
 def _pieces(mask: np.ndarray, least: int = 6) -> list[tuple[int, int, int, int, int, int]]:
     """The connected patches: number, left, top, right, bottom, pixels."""
+    import cv2
     many, labels, stats, _ = cv2.connectedComponentsWithStats(mask.astype(np.uint8), connectivity=8)
     return [(n, int(x), int(y), int(x + w), int(y + h), int(size)) for n, (x, y, w, h, size) in enumerate(stats) if n and size >= least]
 
@@ -43,6 +43,7 @@ def _grounds(img: np.ndarray, box, reach: int) -> list[tuple[int, int, int]]:
 
 
 def _like(img: np.ndarray, kinds, near: int = 4) -> np.ndarray:
+    import cv2
     out = np.zeros(img.shape[:2], bool)
     for kind in kinds:
         out |= cv2.inRange(img, tuple(max(c - near, 0) for c in kind), tuple(min(c + near, 255) for c in kind)) > 0
@@ -51,6 +52,7 @@ def _like(img: np.ndarray, kinds, near: int = 4) -> np.ndarray:
 
 def _open(img, snake, grounds, food):
     """From the food over the ground as far as it goes, through the snake too: the patches, and the one with the food."""
+    import cv2
     l, t, r, b = food
     free = _like(img, grounds) | snake
     free[max(t - 2, 0):b + 2, max(l - 2, 0):r + 2] = True
@@ -90,6 +92,7 @@ def find_board(img: np.ndarray, snake: str, food: str):
 
 def _step(snake: np.ndarray, food) -> float:
     """How far the snake goes in one step, from how it is drawn. 0 when that is not a snake."""
+    import cv2
     parts = _pieces(snake)
     if not parts:
         return 0.0
@@ -123,6 +126,7 @@ class Snake:
     # --- what is where ---
     def _colours(self, img) -> np.ndarray:
         """colours(), only of what is not plain ground: that is most of the board."""
+        import cv2
         other = np.ones(img.shape[:2], bool)
         for kind in self.grounds:
             other &= cv2.inRange(img, kind, kind) == 0
@@ -144,6 +148,7 @@ class Snake:
 
     def _forward(self, body: np.ndarray, now: float) -> bool:
         """Finds the head by what is new of the snake. True when it has gone on."""
+        import cv2
         p = self.step
         if self.body is None:
             self.body, self.moved = body, now
@@ -228,6 +233,7 @@ class Snake:
 
     def _walls(self, img, body, food) -> np.ndarray:
         """What is neither ground nor snake nor food, and what lies behind it: a wall may be drawn as an outline. Soft edges count as nothing."""
+        import cv2
         ground = _like(img, self.grounds, 12)
         things = (body | food).astype(np.uint8)
         free = (ground | (cv2.dilate(things, np.ones((3, 3), np.uint8)) > 0)).astype(np.uint8)       # no wider, or a snake beside a thin wall would open it
@@ -238,6 +244,7 @@ class Snake:
 
     def _cells(self, mask, at, shape) -> tuple[np.ndarray, int, int]:
         """The share of every square that the mask fills, counted from the square with the head in its middle, and that square's column and row."""
+        import cv2
         p, (high, wide) = self.step, shape
         left, up = int(at[0] / p + 0.15), int(at[1] / p + 0.15)
         right, down = int((wide - at[0]) / p + 0.15), int((high - at[1]) / p + 0.15)
